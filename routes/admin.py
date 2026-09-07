@@ -69,6 +69,8 @@ from models import (
     GST_ORDER_SOURCE_ECOMMERCE_SWIGGY,
     GST_ORDER_SOURCE_ECOMMERCE_ZOMATO,
     GST_ORDER_SOURCE_VALUES,
+    ORDER_STATUS_LABELS,
+    PAYMENT_STATES,
     LoginHistory,
     Review,
     ModificationRequest,
@@ -163,11 +165,10 @@ from services.review_reply_service import (
 )
 from services.analytics_service import (
     PERIOD_LABELS,
+    analytics_filter_options,
     analytics_payload,
     default_granularity,
     period_bounds,
-    top_selling_product,
-    total_revenue,
 )
 from utils import (
     ADMIN_PORTAL_ROLES,
@@ -203,6 +204,9 @@ LIVE_ORDER_STATUSES = (
     "ON_HOLD",
 )
 PAST_ORDER_STATUSES = ("DELIVERED", "CANCELLED", "REFUNDED")
+ORDER_MONITOR_PREPARING_STATUSES = ("PREPARING", "PACKED")
+ORDER_MONITOR_ATTENTION_PAYMENT_STATES = ("FAILED", "CANCELLED")
+ORDER_MONITOR_SORTS = ("oldest", "newest", "highest", "lowest")
 ORDER_SCREEN_ALLOWED_ENDPOINTS = {
     "admin.pos_terminal",
     "admin.pos_terminal_success",
@@ -211,6 +215,44 @@ ORDER_SCREEN_ALLOWED_ENDPOINTS = {
     "admin.pos_payment",
     "admin.pos_receipt",
 }
+
+
+def _record_authz_denied(*, category, entity_id, details=None, reason="admin_access_denied"):
+    try:
+        from services.security_event_catalog import AUTHZ_DENIED
+
+        actor = current_user if current_user.is_authenticated else None
+        get_container().audit_service.log(
+            actor,
+            "admin_permission_denied",
+            "AdminRoute",
+            entity_id,
+            after={
+                "path": request.path,
+                "method": request.method,
+                "category": category,
+                **(details or {}),
+            },
+            change_summary="Authorization check denied route access.",
+        )
+        get_container().security_service.record_event(
+            AUTHZ_DENIED,
+            severity="warning",
+            actor_id=getattr(actor, "id", None),
+            entity_type="AdminRoute",
+            entity_id=entity_id,
+            outcome="denied",
+            reason=reason,
+            details={
+                "category": category,
+                "path": request.path,
+                "method": request.method,
+                **(details or {}),
+            },
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
 
 
 @admin_bp.before_request
@@ -238,23 +280,15 @@ def ensure_admin_portal():
     if current_user.is_authenticated and has_role(current_user, *ADMIN_PORTAL_ROLES):
         section = admin_access_section_for_request()
         if not admin_user_has_section_access(current_user, section):
-            try:
-                get_container().audit_service.log(
-                    current_user,
-                    "admin_section_permission_denied",
-                    "AdminRoute",
-                    request.endpoint or request.path,
-                    after={
-                        "path": request.path,
-                        "method": request.method,
-                        "section": section,
-                        "access": staff_portal_access_values(current_user),
-                    },
-                    change_summary="Portal section access check denied route access.",
-                )
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
+            _record_authz_denied(
+                category="section",
+                entity_id=request.endpoint or request.path,
+                details={
+                    "section": section,
+                    "access": staff_portal_access_values(current_user),
+                },
+                reason="admin_section_denied",
+            )
             return "You do not have access to this admin section.", 403
 
 
@@ -285,27 +319,19 @@ def require_admin_tier(*allowed_tiers):
                 current_user,
                 *normalized_tiers,
             ):
-                try:
-                    get_container().audit_service.log(
-                        current_user if current_user.is_authenticated else None,
-                        "admin_permission_denied",
-                        "AdminRoute",
-                        request.endpoint or request.path,
-                        after={
-                            "path": request.path,
-                            "method": request.method,
-                            "required_tiers": list(normalized_tiers),
-                            "user_tier": (
-                                effective_admin_tier(current_user)
-                                if current_user.is_authenticated
-                                else None
-                            ),
-                        },
-                        change_summary="Admin tier check denied route access.",
-                    )
-                    db.session.commit()
-                except Exception:
-                    db.session.rollback()
+                _record_authz_denied(
+                    category="tier",
+                    entity_id=request.endpoint or request.path,
+                    details={
+                        "required_tiers": list(normalized_tiers),
+                        "user_tier": (
+                            effective_admin_tier(current_user)
+                            if current_user.is_authenticated
+                            else None
+                        ),
+                    },
+                    reason="admin_tier_denied",
+                )
                 return (
                     "You do not have permission to access this admin section.",
                     403,
@@ -796,6 +822,203 @@ def support_thread_messages(customer_id):
     )
 
 
+def support_customer_orders(customer_id, limit=6):
+    return (
+        Order.query.filter_by(user_id=customer_id)
+        .order_by(Order.placed_at.desc(), Order.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+
+def support_menu_items(limit=80):
+    variants = (
+        ProductVariant.query.join(Product)
+        .filter(Product.is_active.is_(True), ProductVariant.stock > 0)
+        .order_by(Product.name.asc(), ProductVariant.name.asc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "product": variant.product,
+            "variant": variant,
+            "category": variant.product.category.name if variant.product.category else "Menu",
+            "price": Decimal(str(variant.current_price or variant.price or 0)),
+        }
+        for variant in variants
+    ]
+
+
+def support_recommendation_payload(selected_variants, selected_order=None, note=""):
+    products = []
+    for variant in selected_variants:
+        product = variant.product
+        price = Decimal(str(variant.current_price or variant.price or product.base_price or 0))
+        products.append(
+            {
+                "product_id": product.id,
+                "variant_id": variant.id,
+                "name": product.name,
+                "variant": variant.name,
+                "price": f"{price:.2f}",
+                "stock": int(variant.stock or 0),
+                "category": product.category.name if product.category else "Menu",
+                "detail_url": url_for("customer.product_detail", product_id=product.id),
+                "cart_url": url_for("customer.add_to_cart"),
+                "image": product.image_src,
+            }
+        )
+    payload = {
+        "products": products,
+        "note": note,
+    }
+    if selected_order:
+        payload["order"] = {
+            "id": selected_order.id,
+            "order_number": selected_order.order_number,
+            "status": selected_order.status,
+            "total": f"{Decimal(str(selected_order.total or 0)):.2f}",
+        }
+    return payload
+
+
+def support_recommendation_content(payload):
+    product_names = ", ".join(product["name"] for product in payload.get("products", []))
+    if not product_names:
+        product_names = "selected menu items"
+    order = payload.get("order") or {}
+    prefix = "Based on your recent order" if order else "Here are menu suggestions"
+    if order.get("order_number"):
+        prefix = f"{prefix} {order['order_number']}"
+    note = (payload.get("note") or "").strip()
+    return f"{prefix}: {product_names}.{f' {note}' if note else ''}"
+
+
+def title_from_value(value):
+    return (value or "").replace("_", " ").replace("-", " ").title()
+
+
+def order_monitor_status_label(status):
+    return ORDER_STATUS_LABELS.get(status, title_from_value(status))
+
+
+def order_monitor_badge_class(value, kind="status"):
+    normalized = (value or "").upper()
+    if kind == "payment":
+        if normalized == "PAID":
+            return "badge-green"
+        if normalized in {"REFUNDED", "AUTHORIZED"}:
+            return "badge-blue"
+        if normalized in {"FAILED", "CANCELLED"}:
+            return "badge-red"
+        return "badge-orange"
+    if normalized == "DELIVERED":
+        return "badge-green"
+    if normalized in {"CANCELLED", "REFUNDED", "PAYMENT_FAILED"}:
+        return "badge-red"
+    if normalized in {"OUT_FOR_DELIVERY", "READY_FOR_PICKUP"}:
+        return "badge-blue"
+    if normalized in {"ON_HOLD", "DELAYED"}:
+        return "badge-orange"
+    return "badge-brown"
+
+
+def order_monitor_wait_label(placed_at, now=None):
+    if not placed_at:
+        return "Not timed"
+    current = now or utcnow()
+    delta = max(current - placed_at, timedelta(seconds=0))
+    days = delta.days
+    hours = delta.seconds // 3600
+    minutes = (delta.seconds % 3600) // 60
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes} min"
+
+
+def order_monitor_needs_attention_filter(query):
+    return query.filter(
+        or_(
+            Order.status == "ON_HOLD",
+            Order.payment_status.in_(ORDER_MONITOR_ATTENTION_PAYMENT_STATES),
+        )
+    )
+
+
+def order_monitor_apply_filters(query, *, status=None, payment=None, channel=None, fulfillment=None):
+    if status:
+        query = query.filter(Order.status == status)
+    if payment:
+        query = query.filter(Order.payment_status == payment)
+    if channel:
+        query = query.filter(func.lower(Order.channel) == channel.lower())
+    if fulfillment:
+        query = query.filter(func.upper(Order.fulfillment_type) == fulfillment.upper())
+    return query
+
+
+def order_monitor_apply_sort(query, sort_key, default_key):
+    sort_key = sort_key if sort_key in ORDER_MONITOR_SORTS else default_key
+    if sort_key == "newest":
+        return query.order_by(Order.placed_at.desc(), Order.id.desc())
+    if sort_key == "highest":
+        return query.order_by(Order.total.desc(), Order.placed_at.asc(), Order.id.asc())
+    if sort_key == "lowest":
+        return query.order_by(Order.total.asc(), Order.placed_at.asc(), Order.id.asc())
+    return query.order_by(Order.placed_at.asc(), Order.id.asc())
+
+
+def order_monitor_distinct_choices(base_query, column, normalizer=None):
+    values = [
+        row[0]
+        for row in base_query.with_entities(column).filter(column.isnot(None)).distinct().all()
+        if row[0]
+    ]
+    normalized = []
+    for value in values:
+        next_value = normalizer(value) if normalizer else value
+        if next_value and next_value not in normalized:
+            normalized.append(next_value)
+    return sorted(normalized)
+
+
+def order_monitor_enrich_display(orders, now):
+    for order in orders:
+        order.monitor_wait_label = order_monitor_wait_label(order.placed_at, now)
+        order.monitor_payment_label = title_from_value(order.payment_status)
+        order.monitor_payment_badge = order_monitor_badge_class(order.payment_status, "payment")
+        order.monitor_status_label = order_monitor_status_label(order.status)
+        order.monitor_status_badge = order_monitor_badge_class(order.status)
+        order.monitor_channel_label = title_from_value(order.channel)
+        order.monitor_fulfillment_label = title_from_value(order.fulfillment_type)
+        order.monitor_attention = (
+            (order.status or "").upper() == "ON_HOLD"
+            or (order.payment_status or "").upper() in ORDER_MONITOR_ATTENTION_PAYMENT_STATES
+        )
+
+
+def order_monitor_kpis(live_query, past_query, live_orders, now):
+    today_start = datetime.combine(now.date(), time.min)
+    tomorrow_start = today_start + timedelta(days=1)
+    oldest = live_orders[0] if live_orders else None
+    return {
+        "live": live_query.count(),
+        "needs_attention": order_monitor_needs_attention_filter(live_query).count(),
+        "pending": live_query.filter(Order.status == "PLACED").count(),
+        "preparing": live_query.filter(Order.status.in_(ORDER_MONITOR_PREPARING_STATUSES)).count(),
+        "out_for_delivery": live_query.filter(Order.status == "OUT_FOR_DELIVERY").count(),
+        "closed_today": past_query.filter(
+            Order.placed_at >= today_start,
+            Order.placed_at < tomorrow_start,
+        ).count(),
+        "oldest_order": oldest.order_number if oldest else None,
+        "oldest_wait": order_monitor_wait_label(oldest.placed_at, now) if oldest else "Queue clear",
+    }
+
+
 def support_thread_summaries(active_customer_id=None):
     staff_ids = support_staff_ids()
     if not staff_ids:
@@ -878,6 +1101,96 @@ def wants_live_fragment_response():
         return False
     return request.headers.get("X-Requested-With") == "XMLHttpRequest" or (
         request.accept_mimetypes.best == "application/json"
+    )
+
+
+def _live_version_token(
+    query,
+    timestamp_column=None,
+    id_column=None,
+    extra_columns=None,
+):
+    columns = []
+    if id_column is not None:
+        columns.extend([func.count(id_column), func.max(id_column)])
+    if timestamp_column is not None:
+        columns.append(func.max(timestamp_column))
+    for column in extra_columns or ():
+        columns.append(func.max(column))
+    row = query.with_entities(*columns).first() if columns else None
+    values = tuple(row) if row is not None else ()
+    return ":".join("" if value is None else str(value) for value in values)
+
+
+@admin_bp.route("/api/live/versions")
+@admin_required
+@operations_required
+def admin_live_versions():
+    """Small scoped change tokens for pages that want a cheap freshness check."""
+    order_token = _live_version_token(
+        scoped_order_query(Order.query, include_unassigned=True),
+        Order.updated_at,
+        Order.id,
+    )
+    variant_token = _live_version_token(
+        scoped_variant_query(ProductVariant.query),
+        None,
+        ProductVariant.id,
+        extra_columns=(ProductVariant.version, ProductVariant.stock),
+    )
+    material_token = _live_version_token(
+        scoped_material_query(RawMaterial.query),
+        RawMaterial.updated_at,
+        RawMaterial.id,
+        extra_columns=(RawMaterial.version,),
+    )
+    finance_token = _live_version_token(
+        scope_query_to_admin_branch(
+            FinancialTransaction.query,
+            FinancialTransaction.branch_id,
+        ),
+        FinancialTransaction.created_at,
+        FinancialTransaction.id,
+    )
+    delivery_token = _live_version_token(
+        scope_query_to_admin_branch(
+            Delivery.query,
+            Delivery.branch_id,
+            include_unassigned=True,
+        ),
+        Delivery.last_status_at,
+        Delivery.id,
+        extra_columns=(Delivery.assigned_time, Delivery.delivered_time),
+    )
+    support_token = _live_version_token(Message.query, Message.sent_at, Message.id)
+    audit_token = ":".join(
+        [
+            _live_version_token(AuditLog.query, AuditLog.created_at, AuditLog.id),
+            _live_version_token(
+                AuditorRequirement.query,
+                AuditorRequirement.updated_at,
+                AuditorRequirement.id,
+            ),
+        ]
+    )
+    customer_token = _live_version_token(
+        User.query.filter_by(role="customer"),
+        User.created_at,
+        User.id,
+    )
+
+    return jsonify(
+        {
+            "versions": {
+                "orders": order_token,
+                "inventory": f"{variant_token}|{material_token}",
+                "finance": finance_token,
+                "delivery": delivery_token,
+                "support": support_token,
+                "audit": audit_token,
+                "customers": customer_token,
+            }
+        }
     )
 
 
@@ -1696,6 +2009,78 @@ def remove_product(product_id):
     return redirect(url_for("admin.products"))
 
 
+@admin_bp.route("/products/bulk-action", methods=["POST"])
+@admin_required
+@manager_required
+def bulk_product_action():
+    product_ids = {
+        product_id
+        for product_id in request.form.getlist("product_ids")
+        if product_id.isdigit()
+    }
+    action = (request.form.get("action") or "").strip().lower()
+    if not product_ids:
+        flash("Select at least one product first.", "warning")
+        return redirect(url_for("admin.products"))
+    if action not in {"pause", "delete"}:
+        flash("Choose a valid product action.", "warning")
+        return redirect(url_for("admin.products"))
+
+    products = Product.query.filter(Product.id.in_(product_ids)).all()
+    changed = 0
+    skipped = 0
+    deleted = 0
+    for product in products:
+        if action == "pause":
+            if product.is_active:
+                product.is_active = False
+                changed += 1
+            else:
+                skipped += 1
+            continue
+
+        if product.is_active:
+            skipped += 1
+            continue
+        has_linked_history = any(
+            (
+                product.order_items.count(),
+                product.cart_items.count(),
+                product.wish_items.count(),
+                product.reviews.count(),
+            )
+        )
+        if has_linked_history:
+            skipped += 1
+            continue
+        product_name = product.name
+        get_container().audit_service.log(
+            current_user,
+            "product_deleted",
+            "Product",
+            product.id,
+            before={"name": product.name, "is_active": product.is_active},
+            change_summary=f"Product deleted: {product.name}",
+        )
+        db.session.delete(product)
+        deleted += 1
+
+    db.session.commit()
+    if action == "pause":
+        flash(
+            f"{changed} product(s) paused."
+            + (f" {skipped} already paused." if skipped else ""),
+            "info",
+        )
+    else:
+        flash(
+            f"{deleted} product(s) deleted."
+            + (f" {skipped} product(s) were kept because they are active or have linked history." if skipped else ""),
+            "success" if deleted else "warning",
+        )
+    return redirect(url_for("admin.products"))
+
+
 # ── ORDER MANAGEMENT ─────────────────────────────────────────
 def apply_order_search(query, search):
     if not search:
@@ -1761,24 +2146,77 @@ def orders():
 @operations_required
 def live_past_orders():
     search = (request.args.get("q") or "").strip()
+    selected_view = (request.args.get("view") or "live").strip().lower()
+    if selected_view not in {"live", "past"}:
+        selected_view = "live"
+    selected_status = (request.args.get("status") or "").strip().upper()
+    selected_payment = (request.args.get("payment") or "").strip().upper()
+    selected_channel = (request.args.get("channel") or "").strip()
+    selected_fulfillment = (request.args.get("fulfillment") or "").strip().upper()
+    selected_sort = (request.args.get("sort") or "").strip().lower()
+    if selected_sort not in ORDER_MONITOR_SORTS:
+        selected_sort = ""
+
     base_query = scoped_order_query(
         Order.query.join(User, Order.user_id == User.id),
         include_unassigned=True,
     )
     base_query = apply_order_search(base_query, search)
 
-    live_query = base_query.filter(Order.status.in_(LIVE_ORDER_STATUSES))
-    past_query = base_query.filter(Order.status.in_(PAST_ORDER_STATUSES))
+    channel_choices = order_monitor_distinct_choices(
+        base_query,
+        Order.channel,
+        lambda value: (value or "").strip(),
+    )
+    fulfillment_choices = order_monitor_distinct_choices(
+        base_query,
+        Order.fulfillment_type,
+        lambda value: (value or "").strip().upper(),
+    )
+    payment_choices = [state for state in PAYMENT_STATES if state]
+
+    status_union = set(LIVE_ORDER_STATUSES) | set(PAST_ORDER_STATUSES)
+    if selected_status not in status_union:
+        selected_status = ""
+    if selected_payment not in payment_choices:
+        selected_payment = ""
+    if selected_channel and selected_channel not in channel_choices:
+        selected_channel = ""
+    if selected_fulfillment and selected_fulfillment not in fulfillment_choices:
+        selected_fulfillment = ""
+
+    unfiltered_live_query = base_query.filter(Order.status.in_(LIVE_ORDER_STATUSES))
+    unfiltered_past_query = base_query.filter(Order.status.in_(PAST_ORDER_STATUSES))
+    live_query = order_monitor_apply_filters(
+        unfiltered_live_query,
+        status=selected_status if selected_status in LIVE_ORDER_STATUSES else None,
+        payment=selected_payment,
+        channel=selected_channel,
+        fulfillment=selected_fulfillment,
+    )
+    past_query = order_monitor_apply_filters(
+        unfiltered_past_query,
+        status=selected_status if selected_status in PAST_ORDER_STATUSES else None,
+        payment=selected_payment,
+        channel=selected_channel,
+        fulfillment=selected_fulfillment,
+    )
 
     live_orders = (
-        live_query.order_by(Order.placed_at.asc(), Order.id.asc()).limit(100).all()
+        order_monitor_apply_sort(live_query, selected_sort, "oldest").limit(100).all()
     )
     past_orders = (
-        past_query.order_by(Order.placed_at.desc(), Order.id.desc()).limit(100).all()
+        order_monitor_apply_sort(past_query, selected_sort, "newest").limit(100).all()
     )
     enrich_orders(live_orders + past_orders)
+    now = utcnow()
+    order_monitor_enrich_display(live_orders + past_orders, now)
     live_count = live_query.count()
     past_count = past_query.count()
+    monitor_kpis = order_monitor_kpis(live_query, past_query, live_orders, now)
+    active_filters = any(
+        [search, selected_status, selected_payment, selected_channel, selected_fulfillment]
+    )
 
     if wants_live_fragment_response():
         return jsonify(
@@ -1790,6 +2228,8 @@ def live_past_orders():
                         past_orders=past_orders,
                         live_count=live_count,
                         past_count=past_count,
+                        monitor_kpis=monitor_kpis,
+                        active_filters=active_filters,
                     )
                 }
             }
@@ -1804,6 +2244,34 @@ def live_past_orders():
         search=search,
         live_statuses=LIVE_ORDER_STATUSES,
         past_statuses=PAST_ORDER_STATUSES,
+        live_status_options=[
+            {"value": status, "label": order_monitor_status_label(status)}
+            for status in LIVE_ORDER_STATUSES
+        ],
+        past_status_options=[
+            {"value": status, "label": order_monitor_status_label(status)}
+            for status in PAST_ORDER_STATUSES
+        ],
+        payment_options=[
+            {"value": state, "label": title_from_value(state)}
+            for state in payment_choices
+        ],
+        channel_options=[
+            {"value": channel, "label": title_from_value(channel)}
+            for channel in channel_choices
+        ],
+        fulfillment_options=[
+            {"value": fulfillment, "label": title_from_value(fulfillment)}
+            for fulfillment in fulfillment_choices
+        ],
+        selected_view=selected_view,
+        selected_status=selected_status,
+        selected_payment=selected_payment,
+        selected_channel=selected_channel,
+        selected_fulfillment=selected_fulfillment,
+        selected_sort=selected_sort,
+        monitor_kpis=monitor_kpis,
+        active_filters=active_filters,
     )
 
 
@@ -1827,6 +2295,7 @@ def order_detail(order_id):
         .order_by(PaymentLink.id.desc())
         .first()
     )
+    refunds = Refund.query.filter_by(order_id=order.id).order_by(Refund.timestamp.desc()).all()
     qr_verification_url = url_for("api_v2.verify_qr_token", _external=True)
     order_qr_data_uri = get_container().qr_service.build_order_qr_data_uri(
         order,
@@ -1839,11 +2308,12 @@ def order_detail(order_id):
         items=items,
         status_history=order.status_history.order_by(
             OrderStatusHistory.created_at.desc()
-        ).limit(8).all(),
+        ).all(),
         agents=agents,
         mod_reqs=mod_reqs,
         addr_hist=addr_hist,
         payment_link=payment_link,
+        refunds=refunds,
         allowed_statuses=get_allowed_order_statuses(order.status, actor="admin"),
         order_qr_data_uri=order_qr_data_uri,
         qr_verification_url=qr_verification_url,
@@ -1934,6 +2404,7 @@ def assign_delivery(order_id):
 
     try:
         existing = Delivery.query.filter_by(order_id=order_id).first()
+        previous_agent_id = existing.agent_id if existing else None
         if existing:
             existing.agent_id = agent_id
             existing.assigned_time = utcnow()
@@ -1942,6 +2413,34 @@ def assign_delivery(order_id):
                 Delivery(order_id=order_id, agent_id=agent_id, assigned_time=utcnow())
             )
         agent.availability = False
+        db.session.flush()
+        get_container().audit_service.log(
+            current_user,
+            "delivery_reassigned",
+            "Order",
+            order.id,
+            before={"agent_id": previous_agent_id},
+            after={"agent_id": agent_id},
+            branch_id=order.branch_id,
+            change_summary=f"Delivery for order #{order.order_number} assigned to {agent.name}.",
+        )
+        from services.security_event_catalog import DELIVERY_REASSIGNED
+
+        get_container().security_service.record_event(
+            DELIVERY_REASSIGNED,
+            severity="info",
+            actor_id=current_user.id,
+            branch_id=order.branch_id,
+            entity_type="Order",
+            entity_id=order.id,
+            outcome="assigned",
+            reason="admin_delivery_assignment",
+            details={
+                "previous_agent_id": previous_agent_id,
+                "agent_id": agent_id,
+                "order_number": order.order_number,
+            },
+        )
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
@@ -2206,12 +2705,44 @@ def post_review_reply(review_id):
 @admin_required
 @operations_required
 def customers():
+    search = (request.args.get("q") or "").strip()
+    customer_query = User.query.filter_by(role="customer")
+    if search:
+        like = f"%{search}%"
+        customer_query = customer_query.filter(
+            or_(User.name.ilike(like), User.email.ilike(like), User.phone.ilike(like))
+        )
     users = (
-        User.query.filter_by(role="customer")
+        customer_query
         .order_by(User.created_at.desc())
         .all()
     )
     user_ids = [user.id for user in users]
+    order_stats = {}
+    if user_ids:
+        rows = (
+            db.session.query(
+                Order.user_id,
+                func.count(Order.id),
+                func.coalesce(func.sum(Order.total), 0),
+                func.max(Order.placed_at),
+            )
+            .filter(Order.user_id.in_(user_ids))
+            .group_by(Order.user_id)
+            .all()
+        )
+        order_stats = {
+            user_id: {
+                "count": int(count or 0),
+                "spent": total or 0,
+                "last_order": last_order,
+            }
+            for user_id, count, total, last_order in rows
+        }
+    month_start = utcnow().date().replace(day=1)
+    for user in users:
+        stats = order_stats.get(user.id, {"count": 0, "spent": 0, "last_order": None})
+        user.customer_stats = stats
     profiles = {
         profile.user_id: profile
         for profile in CustomerRiskProfile.query.filter(
@@ -2219,7 +2750,14 @@ def customers():
         ).all()
     }
     return render_template(
-        "admin/customers.html", users=users, risk_profiles=profiles
+        "admin/customers.html",
+        users=users,
+        risk_profiles=profiles,
+        customer_total=len(users),
+        active_customer_count=sum(1 for user in users if user.is_active),
+        new_customer_count=sum(1 for user in users if user.created_at and user.created_at.date() >= month_start),
+        repeat_customer_count=sum(1 for user in users if user.customer_stats["count"] >= 2),
+        search=search,
     )
 
 
@@ -2628,6 +3166,8 @@ def chat_thread(customer_id):
         support_staff=support_staff_members(),
         messages=messages,
         active_customer=customer,
+        customer_orders=support_customer_orders(customer_id),
+        menu_items=support_menu_items(),
     )
 
 
@@ -2644,6 +3184,7 @@ def admin_send_message(receiver_id):
             sender_id=current_user.id,
             receiver_id=receiver_id,
             content=content,
+            message_type="text",
         )
         db.session.add(message)
         db.session.flush()
@@ -2657,6 +3198,73 @@ def admin_send_message(receiver_id):
         db.session.commit()
         emit_support_message(message, receiver_id)
     return redirect(url_for("admin.chat_thread", customer_id=receiver_id))
+
+
+@admin_bp.route("/support/<int:customer_id>/recommend-products", methods=["POST"])
+@admin_required
+@operations_required
+def recommend_support_products(customer_id):
+    customer = db.get_or_404(User, customer_id)
+    if customer.role != "customer":
+        abort(404)
+
+    variant_ids = []
+    for raw_id in request.form.getlist("variant_ids"):
+        try:
+            variant_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if variant_id not in variant_ids:
+            variant_ids.append(variant_id)
+    if not variant_ids:
+        flash("Select at least one menu item to send.", "warning")
+        return redirect(url_for("admin.chat_thread", customer_id=customer_id))
+
+    selected_variants = (
+        ProductVariant.query.join(Product)
+        .filter(
+            ProductVariant.id.in_(variant_ids[:8]),
+            Product.is_active.is_(True),
+            ProductVariant.stock > 0,
+        )
+        .order_by(Product.name.asc(), ProductVariant.name.asc())
+        .all()
+    )
+    if not selected_variants:
+        flash("Selected menu items are no longer available.", "warning")
+        return redirect(url_for("admin.chat_thread", customer_id=customer_id))
+
+    order_id = request.form.get("order_id", type=int)
+    selected_order = None
+    if order_id:
+        selected_order = Order.query.filter_by(id=order_id, user_id=customer.id).first()
+        if selected_order is None:
+            abort(404)
+
+    note = (request.form.get("note") or "").strip()[:240]
+    payload = support_recommendation_payload(selected_variants, selected_order, note)
+    content = support_recommendation_content(payload)
+    message = Message(
+        sender_id=current_user.id,
+        receiver_id=customer.id,
+        order_id=selected_order.id if selected_order else None,
+        message_type="product_recommendations",
+        metadata_json=json.dumps(payload),
+        content=content,
+    )
+    db.session.add(message)
+    db.session.flush()
+    notify(
+        customer.id,
+        "Menu suggestions from SweetCrumbs",
+        content[:100],
+        "chat",
+        url_for("customer.chat"),
+    )
+    db.session.commit()
+    emit_support_message(message, customer.id)
+    flash("Product suggestions sent to the customer.", "success")
+    return redirect(url_for("admin.chat_thread", customer_id=customer_id))
 
 
 INVENTORY_SALES_PERIODS = ("today", "week", "month", "year")
@@ -2885,7 +3493,6 @@ def inventory():
     get_container().inventory_service.backfill_missing_product_variants()
     variants = (
         scoped_variant_query(ProductVariant.query.join(Product))
-        .filter(Product.is_active.is_(True))
         .order_by(Product.is_active.desc(), ProductVariant.stock.asc(), Product.name)
         .all()
     )
@@ -4957,6 +5564,9 @@ def material_detail(material_id):
     context["last_purchase"] = get_container().purchase_order_service.last_purchase_summary(
         mat
     )
+    context["vendor_links"] = mat.vendor_products.order_by(
+        VendorProduct.updated_at.desc()
+    ).all()
     return render_template("admin/raw_material_detail.html", **context)
 
 
@@ -5602,29 +6212,39 @@ def toggle_agent_access(agent_id):
 @manager_required
 def analytics():
     selected_period = (request.args.get("period") or "month").strip().lower()
-    if selected_period not in PERIOD_LABELS:
+    start_date = request.args.get("start_date") or None
+    end_date = request.args.get("end_date") or None
+    if start_date or end_date:
+        selected_period = "custom"
+    if selected_period not in PERIOD_LABELS and selected_period != "custom":
         selected_period = "month"
     selected_granularity = request.args.get("granularity") or default_granularity(
         selected_period
     )
-    selected_payload = analytics_payload(
-        selected_period, granularity=selected_granularity
-    )
-    period_keys = ["today", "week", "month", "year"]
+    selected_filters = {
+        "category_id": request.args.get("category_id") or None,
+        "customer_id": request.args.get("customer_id") or None,
+        "channel": request.args.get("channel") or None,
+    }
+    try:
+        selected_payload = analytics_payload(
+            selected_period,
+            granularity=selected_granularity,
+            start_date=start_date,
+            end_date=end_date,
+            filters=selected_filters,
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        selected_period = "month"
+        start_date = end_date = None
+        selected_payload = analytics_payload(selected_period)
 
     return render_template(
         "admin/analytics.html",
-        revenue_cards=[
-            {
-                "period": period,
-                "label": PERIOD_LABELS[period],
-                "revenue": float(total_revenue(period)),
-            }
-            for period in period_keys
-        ],
-        best_sellers={period: top_selling_product(period) for period in period_keys},
         selected_period=selected_period,
         selected_payload=selected_payload,
+        filter_options=analytics_filter_options(),
         period_labels=PERIOD_LABELS,
     )
 
@@ -5646,6 +6266,11 @@ def analytics_revenue_api():
             granularity=granularity,
             start_date=start_date,
             end_date=end_date,
+            filters={
+                "category_id": request.args.get("category_id") or None,
+                "customer_id": request.args.get("customer_id") or None,
+                "channel": request.args.get("channel") or None,
+            },
         )
     except ValueError as exc:
         return jsonify({"ok": False, "message": str(exc)}), 400
@@ -5656,7 +6281,23 @@ def analytics_revenue_api():
 @admin_required
 @owner_required
 def security_admin():
-    recent_events = SecurityEvent.query.order_by(SecurityEvent.created_at.desc()).limit(50).all()
+    event_type = (request.args.get("event_type") or "").strip() or None
+    actor_id = request.args.get("actor_id", type=int)
+    severity = (request.args.get("severity") or "").strip() or None
+    start_date = request.args.get("start_date") or None
+    end_date = request.args.get("end_date") or None
+    page = request.args.get("page", 1, type=int)
+
+    security_service = get_container().security_service
+    events_page = security_service.query_events(
+        event_type=event_type,
+        actor_id=actor_id,
+        severity=severity,
+        start_date=start_date,
+        end_date=end_date,
+        page=page,
+        per_page=50,
+    )
     webhook_failures = (
         WebhookEventLog.query.filter(WebhookEventLog.signature_status != "valid")
         .order_by(WebhookEventLog.received_at.desc())
@@ -5677,13 +6318,38 @@ def security_admin():
         .limit(60)
         .all()
     )
+    staff_users = (
+        User.query.filter(
+            User.role.in_(
+                (
+                    "admin",
+                    "super_admin",
+                    "auditor",
+                    "branch_manager",
+                    "branch_staff",
+                    "cashier",
+                    "kitchen_staff",
+                    "delivery",
+                )
+            )
+        )
+        .order_by(User.name.asc())
+        .all()
+    )
     return render_template(
         "admin/security.html",
         infrastructure=get_container().security_service.infrastructure_status(),
-        recent_events=recent_events,
+        events_page=events_page,
+        event_types=security_service.distinct_event_types(),
+        staff_users=staff_users,
         webhook_failures=webhook_failures,
         locked_users=locked_users,
         recent_logins=recent_logins,
+        selected_event_type=event_type or "",
+        selected_actor_id=actor_id,
+        selected_severity=severity or "",
+        start_date=start_date or "",
+        end_date=end_date or "",
     )
 
 
@@ -5963,22 +6629,35 @@ def edit_category(category_id):
 @manager_required
 def delete_category(category_id):
     category = db.get_or_404(Category, category_id)
-    if category.products.count() > 0:
-        flash("Move products out of this category before deleting it.", "warning")
+    category_name = category.name
+    try:
+        products = category.products.all()
+        for product in products:
+            product.category_id = None
+        get_container().audit_service.log(
+            current_user,
+            "category_deleted",
+            "Category",
+            category.id,
+            before={
+                "name": category.name,
+                "icon": category.icon,
+                "product_count": len(products),
+            },
+            after={"products_uncategorized": len(products)},
+            change_summary=f"Category deleted: {category.name}",
+        )
+        db.session.delete(category)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        flash("Category could not be deleted. Please try again.", "danger")
         return redirect(url_for("admin.categories"))
 
-    category_name = category.name
-    get_container().audit_service.log(
-        current_user,
-        "category_deleted",
-        "Category",
-        category.id,
-        before={"name": category.name, "icon": category.icon},
-        change_summary=f"Category deleted: {category.name}",
+    flash(
+        f"{category_name} deleted. Products were kept as uncategorized.",
+        "success",
     )
-    db.session.delete(category)
-    db.session.commit()
-    flash(f"{category_name} deleted.", "success")
     return redirect(url_for("admin.categories"))
 
 
@@ -6338,12 +7017,39 @@ def kitchen_display():
         else:
             queue_orders.append(order)
 
-    return render_template(
-        "admin/kds.html",
+    context = dict(
         priority_orders=priority_orders,
         queue_orders=queue_orders,
         total_queue_count=len(orders),
         now=now,
+    )
+    if wants_live_fragment_response():
+        return jsonify(
+            {
+                "fragments": {
+                    "#admin-kds-live": render_template(
+                        "admin/_kds_live.html",
+                        **context,
+                    )
+                }
+            }
+        )
+
+    return render_template(
+        "admin/kds.html",
+        **context,
+    )
+
+
+@admin_bp.route("/kds/orders/<int:order_id>")
+@admin_required
+@operations_required
+def kitchen_preparation(order_id):
+    order = scoped_order_or_404(order_id, include_unassigned=True)
+    return render_template(
+        "admin/kitchen_preparation.html",
+        order=order,
+        items=order.items.all(),
     )
 
 
@@ -6354,23 +7060,45 @@ def staff():
     staff_users = (
         User.query.filter(
             User.role.in_(
-                ("admin", "super_admin", "branch_manager", "cashier", "kitchen_staff")
+                (
+                    "admin",
+                    "super_admin",
+                    "branch_manager",
+                    "branch_staff",
+                    "cashier",
+                    "kitchen_staff",
+                )
             )
         )
         .order_by(User.is_active.desc(), User.admin_tier.desc(), User.name.asc())
         .all()
     )
+
     annotate_staff_access(staff_users)
-    shifts = StaffShift.query.order_by(StaffShift.shift_date.desc()).limit(20).all()
-    attendance = (
-        AttendanceRecord.query.order_by(AttendanceRecord.created_at.desc())
+
+    shifts = (
+        StaffShift.query
+        .order_by(StaffShift.shift_date.desc())
         .limit(20)
         .all()
     )
-    salaries = (
-        SalaryRecord.query.order_by(SalaryRecord.period_end.desc()).limit(20).all()
+
+    attendance = (
+        AttendanceRecord.query
+        .order_by(AttendanceRecord.created_at.desc())
+        .limit(20)
+        .all()
     )
+
+    salaries = (
+        SalaryRecord.query
+        .order_by(SalaryRecord.period_end.desc())
+        .limit(20)
+        .all()
+    )
+
     branches = Branch.query.order_by(Branch.name.asc()).all()
+
     return render_template(
         "admin/staff.html",
         staff_users=staff_users,
@@ -6383,7 +7111,6 @@ def staff():
         staff_role_choices=STAFF_PORTAL_ROLE_CHOICES,
         staff_access_choices=STAFF_PORTAL_ACCESS_CHOICES,
     )
-
 
 @admin_bp.route("/staff/add", methods=["POST"])
 @admin_required
@@ -7015,6 +7742,13 @@ def pos():
     return render_template(
         "admin/pos.html",
         variants=variants,
+        pos_categories=sorted(
+            {
+                variant.product.category.name
+                for variant in variants
+                if variant.product and variant.product.category
+            }
+        ),
         gst_rate=get_container().finance_service.resolve_active_sales_tax_rate(),
         gst_order_source_choices=GST_ORDER_SOURCE_CHOICES,
         default_gst_order_source=GST_ORDER_SOURCE_COUNTER_TAKEAWAY,
@@ -7674,6 +8408,7 @@ def _audit_management_redirect(section="overview", **values):
 def audit_management():
     section = _audit_management_section()
     selected_financial_year = request.args.get("financial_year") or _audit_financial_year_label()
+    selected_auditor_id = request.args.get("auditor_id", type=int)
     auditors = (
         User.query.filter(User.role == "auditor")
         .order_by(User.is_active.desc(), User.name.asc())
@@ -7689,12 +8424,19 @@ def audit_management():
         .limit(50)
         .all()
     )
-    documents = (
+    documents_query = (
         AuditDocument.query.options(
             selectinload(AuditDocument.uploader),
             selectinload(AuditDocument.requirement),
         )
         .filter(AuditDocument.financial_year == selected_financial_year)
+    )
+    if selected_auditor_id:
+        documents_query = documents_query.join(AuditorRequirement).filter(
+            AuditorRequirement.auditor_id == selected_auditor_id
+        )
+    documents = (
+        documents_query
         .order_by(AuditDocument.uploaded_at.desc())
         .limit(50)
         .all()
@@ -7713,16 +8455,20 @@ def audit_management():
         )
         .join(AuditorRequirement)
         .filter(AuditorRequirement.financial_year == selected_financial_year)
-        .order_by(AuditorRequirementEvent.created_at.desc())
-        .limit(30)
-        .all()
     )
-    status_counts = dict(
+    if selected_auditor_id:
+        activity = activity.filter(AuditorRequirement.auditor_id == selected_auditor_id)
+    activity = activity.order_by(AuditorRequirementEvent.created_at.desc()).limit(30).all()
+
+    status_counts_query = (
         db.session.query(AuditorRequirement.status, func.count(AuditorRequirement.id))
         .filter(AuditorRequirement.financial_year == selected_financial_year)
-        .group_by(AuditorRequirement.status)
-        .all()
     )
+    if selected_auditor_id:
+        status_counts_query = status_counts_query.filter(
+            AuditorRequirement.auditor_id == selected_auditor_id
+        )
+    status_counts = dict(status_counts_query.group_by(AuditorRequirement.status).all())
     auditor_open_counts = dict(
         db.session.query(AuditorRequirement.auditor_id, func.count(AuditorRequirement.id))
         .filter(
@@ -7735,29 +8481,66 @@ def audit_management():
         .all()
     )
     branches = Branch.query.order_by(Branch.name.asc()).all()
-    published_documents_count = AuditDocument.query.filter_by(
-        financial_year=selected_financial_year,
-        status="PUBLISHED",
-        visibility="AUDITOR",
+    document_count_query = AuditDocument.query.filter(
+        AuditDocument.financial_year == selected_financial_year
+    )
+    if selected_auditor_id:
+        document_count_query = document_count_query.join(AuditorRequirement).filter(
+            AuditorRequirement.auditor_id == selected_auditor_id
+        )
+    published_documents_count = document_count_query.filter(
+        AuditDocument.status == "PUBLISHED",
+        AuditDocument.visibility == "AUDITOR",
     ).count()
-    draft_documents_count = AuditDocument.query.filter(
+    draft_documents_count = document_count_query.filter(
         AuditDocument.financial_year == selected_financial_year,
         AuditDocument.status.in_(("DRAFT", "READY_FOR_AUDITOR")),
     ).count()
+    uploaded_documents_count = document_count_query.count()
     open_statuses = {"OPEN", "IN_PROGRESS", "DOCUMENTS_UPLOADED", "NEEDS_REVISION"}
+    open_requirements_count = sum(status_counts.get(status, 0) for status in open_statuses)
+    awaiting_response_count = status_counts.get("OPEN", 0) + status_counts.get("NEEDS_REVISION", 0)
+    submitted_count = status_counts.get("SUBMITTED_TO_AUDITOR", 0)
+    resolved_count = status_counts.get("RESOLVED", 0)
     overview_cards = [
-        ("Open Requirements", sum(status_counts.get(status, 0) for status in open_statuses), "requirements", "OPEN"),
-        ("Awaiting Response", status_counts.get("OPEN", 0) + status_counts.get("NEEDS_REVISION", 0), "requirements", "NEEDS_REVISION"),
-        ("Submitted", status_counts.get("SUBMITTED_TO_AUDITOR", 0), "requirements", "SUBMITTED_TO_AUDITOR"),
-        ("Resolved", status_counts.get("RESOLVED", 0), "requirements", "RESOLVED"),
-        ("Published Documents", published_documents_count, "documents", None),
-        ("Draft Documents", draft_documents_count, "documents", None),
+        ("Open Requirements", open_requirements_count, "requirements", "OPEN", "Active requests in the audit workflow."),
+        ("Awaiting Response", awaiting_response_count, "requirements", "NEEDS_REVISION", "Open or revision-needed items."),
+        ("Submitted", submitted_count, "requirements", "SUBMITTED_TO_AUDITOR", "Sent to auditor for review."),
+        ("Resolved", resolved_count, "requirements", "RESOLVED", "Completed requirement items."),
     ]
-    return render_template(
-        "admin/audit_management.html",
+    total_requirements_count = sum(status_counts.values())
+    progress_rows = [
+        {
+            "status": status,
+            "label": status.replace("_", " ").title(),
+            "count": status_counts.get(status, 0),
+            "percent": (
+                round((status_counts.get(status, 0) / total_requirements_count) * 100)
+                if total_requirements_count
+                else 0
+            ),
+        }
+        for status in AUDIT_REQUIREMENT_STATUSES
+    ]
+    audit_logs = (
+        AuditLog.query.options(selectinload(AuditLog.actor), selectinload(AuditLog.branch))
+        .filter(
+            AuditLog.entity_type.in_(("AuditorRequirement", "AuditDocument", "User", "Portal")),
+        )
+        .order_by(AuditLog.created_at.desc())
+        .limit(30)
+        .all()
+    )
+    audit_base_args = {"financial_year": selected_financial_year}
+    if selected_auditor_id:
+        audit_base_args["auditor_id"] = selected_auditor_id
+    context = dict(
         active_section=section,
         audit_sections=AUDIT_MANAGEMENT_SECTIONS,
         selected_financial_year=selected_financial_year,
+        selected_auditor_id=selected_auditor_id,
+        selected_auditor=db.session.get(User, selected_auditor_id) if selected_auditor_id else None,
+        audit_base_args=audit_base_args,
         financial_years=_audit_financial_years(),
         requirement_statuses=AUDIT_REQUIREMENT_STATUSES,
         requirement_categories=AUDIT_REQUIREMENT_CATEGORIES,
@@ -7768,15 +8551,57 @@ def audit_management():
         supported_reports=AUDIT_SUPPORTED_REPORTS,
         overview_cards=overview_cards,
         status_counts=status_counts,
+        progress_rows=progress_rows,
+        total_requirements_count=total_requirements_count,
         auditor_open_counts=auditor_open_counts,
         published_documents_count=published_documents_count,
+        draft_documents_count=draft_documents_count,
+        uploaded_documents_count=uploaded_documents_count,
         auditors=auditors,
         requirements=requirements,
         documents=documents,
         downloads=downloads,
         activity=activity,
+        audit_logs=audit_logs,
         branches=branches,
     )
+    if wants_live_fragment_response():
+        fragments = {
+            "#audit-live-kpis": render_template("admin/_audit_management_kpis.html", **context)
+        }
+        if section == "overview":
+            fragments["#audit-overview-panels"] = render_template(
+                "admin/_audit_management_overview.html",
+                **context,
+            )
+        elif section == "requirements":
+            fragments["#audit-requirements-table"] = render_template(
+                "admin/_audit_management_requirements_table.html",
+                **context,
+            )
+        elif section == "documents":
+            fragments["#audit-documents-table"] = render_template(
+                "admin/_audit_management_documents_table.html",
+                **context,
+            )
+        elif section == "reports":
+            fragments["#audit-reports-table"] = render_template(
+                "admin/_audit_management_reports_table.html",
+                **context,
+            )
+        elif section == "accounts":
+            fragments["#audit-accounts-table"] = render_template(
+                "admin/_audit_management_accounts_table.html",
+                **context,
+            )
+        else:
+            fragments["#audit-activity-panels"] = render_template(
+                "admin/_audit_management_activity.html",
+                **context,
+            )
+        return jsonify({"fragments": fragments})
+
+    return render_template("admin/audit_management.html", **context)
 
 
 @admin_bp.route("/audit-management/auditors/add", methods=["POST"])
@@ -8134,14 +8959,20 @@ def audit():
     audit_service = get_container().audit_service
     actor_id = request.args.get("actor_id", type=int)
     action = (request.args.get("action") or "").strip() or None
+    entity_type = (request.args.get("entity_type") or "").strip() or None
+    entity_id = (request.args.get("entity_id") or "").strip() or None
     start_date = request.args.get("start_date") or None
     end_date = request.args.get("end_date") or None
-    logs = audit_service.query_logs(
+    page = request.args.get("page", 1, type=int)
+    logs_page = audit_service.query_logs(
         actor_id=actor_id,
         action=action,
+        entity_type=entity_type,
+        entity_id=entity_id,
         start_date=start_date,
         end_date=end_date,
-        limit=250,
+        page=page,
+        per_page=50,
     )
     actors = (
         User.query.filter(
@@ -8172,11 +9003,13 @@ def audit():
     )
     return render_template(
         "admin/audit.html",
-        logs=logs,
+        logs_page=logs_page,
         actors=actors,
         actions=actions,
         selected_actor_id=actor_id,
         selected_action=action or "",
+        selected_entity_type=entity_type or "",
+        selected_entity_id=entity_id or "",
         start_date=start_date or "",
         end_date=end_date or "",
         alerts=alerts,

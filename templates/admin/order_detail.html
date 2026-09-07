@@ -1,248 +1,98 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Order #{{ order.order_number }} — Admin{% endblock %}
 {% block content %}
-<div data-live-refresh="30000" data-current-order-id="{{ order.id }}">
-<div>
-<div class="flex justify-between items-center mb-4 gap-2 flex-wrap">
-  <div>
-    <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown)">Order #{{ order.order_number }}</h1>
-    <p class="text-muted">{{ order.placed_at.strftime('%d %B %Y, %I:%M %p') }} · {{ order.customer.name }} · CGST ₹{{ '%.2f'|format(order.cgst_amount or ((order.gst_amount or 0) / 2)) }} · SGST ₹{{ '%.2f'|format(order.sgst_amount or ((order.gst_amount or 0) / 2)) }}</p>
-  </div>
-  <div class="flex gap-2 flex-wrap">
-    <span class="badge badge-green">Realtime updates</span>
-    <a href="{{ url_for('customer.invoice', order_id=order.id) }}" class="btn btn-outline btn-sm" target="_blank">🧾 Invoice</a>
-    <a href="{{ url_for('admin.orders') }}" class="btn btn-ghost btn-sm">← Back</a>
-  </div>
-</div>
+<div class="order-detail-page" data-live-refresh="30000" data-current-order-id="{{ order.id }}" data-order-management-tabs>
+  <header class="order-detail-header">
+    <div>
+      <a href="{{ url_for('admin.orders') }}" class="order-back-link">← Back to Orders</a>
+      <div class="order-title-line"><h1>Order #{{ order.order_number }}</h1><span class="badge badge-green">Realtime updates</span></div>
+      <p>{{ order.placed_at.strftime('%d %B %Y, %I:%M %p') }} · {{ order.customer.name }} · CGST ₹{{ '%.2f'|format(order.cgst_amount or ((order.gst_amount or 0) / 2)) }} · SGST ₹{{ '%.2f'|format(order.sgst_amount or ((order.gst_amount or 0) / 2)) }}</p>
+    </div>
+    <div class="order-detail-header-actions">
+      <a href="{{ url_for('customer.invoice', order_id=order.id) }}" class="btn btn-outline btn-sm" target="_blank">🧾 Invoice</a>
+      {% if can_admin_manager and order.status not in ['DELIVERED', 'CANCELLED', 'REFUNDED'] %}<button type="button" class="btn btn-danger btn-sm" data-order-quick-action="cancel">Cancel Order</button>{% endif %}
+    </div>
+  </header>
 
-<div style="display:grid;grid-template-columns:1fr 340px;gap:2rem;align-items:start">
-  <div style="display:flex;flex-direction:column;gap:1.5rem">
-    <!-- Items -->
-    <div class="card">
-      <div class="card-header">Items</div>
-      {% for item in items %}
-      <div class="cart-item">
-        <img src="{{ item.product.image_src if item.product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=600&q=80' }}" class="cart-item-img" style="--product-image-fit: {{ item.product.image_object_fit if item.product else 'cover' }}; --product-image-position: {{ item.product.image_object_position if item.product else 'center center' }};" data-fallback-src="{{ item.product.fallback_image_src if item.product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=600&q=80' }}">
-        <div style="flex:1">
-          <div style="font-weight:600">{{ item.product_name }}</div>
-          <div class="text-sm text-muted">{{ item.variant_name }} · ×{{ item.quantity }}</div>
-          <div class="text-sm">₹{{ item.unit_price|int }} each</div>
+  <main class="order-detail-main">
+    <section class="order-core-grid">
+      <div class="card">
+        <div class="card-header">Ordered Items</div>
+        {% for item in items %}
+        <div class="cart-item">
+          <img src="{{ item.product.image_src if item.product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=600&q=80' }}" class="cart-item-img" style="--product-image-fit: {{ item.product.image_object_fit if item.product else 'cover' }}; --product-image-position: {{ item.product.image_object_position if item.product else 'center center' }};" data-fallback-src="{{ item.product.fallback_image_src if item.product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=600&q=80' }}">
+          <div style="flex:1"><div style="font-weight:600">{{ item.product_name }}</div><div class="text-sm text-muted">{{ item.variant_name }} · ×{{ item.quantity }}</div><div class="text-sm">₹{{ item.unit_price|int }} each</div></div>
+          <span style="font-weight:600;color:var(--caramel)">₹{{ item.subtotal|int }}</span>
         </div>
-        <span style="font-weight:600;color:var(--caramel)">₹{{ item.subtotal|int }}</span>
+        {% endfor %}
       </div>
-      {% endfor %}
-    </div>
 
-    <!-- Address -->
-    <div class="card">
-      <div class="card-header">{% if order.fulfillment_type == 'PICKUP' %}🏪 Pickup Details{% else %}📍 Delivery Address{% endif %}</div>
-      <div class="card-body">
-        <p>{{ order.address_line1 }}{% if order.address_line2 %}, {{ order.address_line2 }}{% endif %}</p>
-        <p>{{ order.city }} — {{ order.pincode }}</p>
-        <p class="text-muted">📞 {{ order.phone }} · {{ order.fulfillment_type.replace('_', ' ').title() if order.fulfillment_type else 'Delivery' }} · 🕐 {{ order.delivery_slot }} · 📅 {{ order.delivery_date }}</p>
-        {% if order.special_note %}<p class="text-sm text-muted mt-1">💬 {{ order.special_note }}</p>{% endif %}
-        {% set map_query = address_query(order.address_line1, order.address_line2, order.city, order.pincode) %}
-        {% set latitude = order.delivery_latitude %}
-        {% set longitude = order.delivery_longitude %}
-        {% set map_title = 'Admin order delivery map for ' ~ order.order_number %}
-        {% include 'includes/address_map.html' %}
-        {% if addr_hist %}
-        <details style="margin-top:1rem"><summary class="text-sm text-muted" style="cursor:pointer">Address change history ({{ addr_hist|length }})</summary>
-          {% for ch in addr_hist %}<div class="text-sm" style="padding:0.5rem 0;border-top:1px solid var(--border);margin-top:0.5rem"><span style="color:var(--dusty-rose)">From:</span> {{ ch.old_address }}<br><span style="color:var(--sage)">To:</span> {{ ch.new_address }}</div>{% endfor %}
-        </details>
-        {% endif %}
+      <div class="card">
+        <div class="card-header">{% if order.fulfillment_type == 'PICKUP' %}🏪 Pickup Details{% else %}📍 Delivery Address{% endif %}</div>
+        <div class="card-body">
+          <p>{{ order.address_line1 }}{% if order.address_line2 %}, {{ order.address_line2 }}{% endif %}</p>
+          <p>{{ order.city }} — {{ order.pincode }}</p>
+          <p class="text-muted">📞 {{ order.phone }} · {{ order.fulfillment_type.replace('_', ' ').title() if order.fulfillment_type else 'Delivery' }} · 🕐 {{ order.delivery_slot }} · 📅 {{ order.delivery_date }}</p>
+          {% if order.special_note %}<p class="text-sm text-muted mt-1">💬 {{ order.special_note }}</p>{% endif %}
+          {% set map_query = address_query(order.address_line1, order.address_line2, order.city, order.pincode) %}{% set latitude = order.delivery_latitude %}{% set longitude = order.delivery_longitude %}{% set map_title = 'Admin order delivery map for ' ~ order.order_number %}{% include 'includes/address_map.html' %}
+          {% if addr_hist %}<details style="margin-top:1rem"><summary class="text-sm text-muted" style="cursor:pointer">Address change history ({{ addr_hist|length }})</summary>{% for ch in addr_hist %}<div class="text-sm" style="padding:0.5rem 0;border-top:1px solid var(--border);margin-top:0.5rem"><span style="color:var(--dusty-rose)">From:</span> {{ ch.old_address }}<br><span style="color:var(--sage)">To:</span> {{ ch.new_address }}</div>{% endfor %}</details>{% endif %}
+        </div>
       </div>
-    </div>
+    </section>
 
-    <!-- Modification Requests -->
+    <section class="card order-notes-card">
+      <div class="card-header">Customer Notes</div>
+      <div class="card-body order-notes-grid">
+        <div><span class="form-label"><span aria-hidden="true">◉</span> Customer-visible Note</span><p class="text-sm text-muted">{{ status_history[0].customer_note if status_history and status_history[0].customer_note else 'No customer-visible note recorded.' }}</p></div>
+        <div><span class="form-label"><span aria-hidden="true">▣</span> Internal Note</span><p class="text-sm text-muted">{{ status_history[0].internal_note if status_history and status_history[0].internal_note else 'No internal note recorded.' }}</p></div>
+      </div>
+    </section>
+
+    <nav class="order-action-bar" aria-label="Order actions" role="tablist">
+      <button type="button" class="order-action-button is-active" data-order-tab="update" role="tab" aria-selected="true"><span aria-hidden="true">↻</span> Update Status</button>
+      <button type="button" class="order-action-button" data-order-tab="history" role="tab" aria-selected="false"><span aria-hidden="true">◷</span> Status History</button>
+      <button type="button" class="order-action-button" data-order-tab="payments" role="tab" aria-selected="false"><span aria-hidden="true">₹</span> Payments</button>
+      <button type="button" class="order-action-button" data-order-tab="refunds" role="tab" aria-selected="false"><span aria-hidden="true">↩</span> Refund Controls</button>
+      <button type="button" class="order-action-button" data-order-tab="summary" role="tab" aria-selected="false"><span aria-hidden="true">▤</span> Order Summary</button>
+      <button type="button" class="order-action-button" data-order-tab="pickup" role="tab" aria-selected="false"><span aria-hidden="true">⌖</span> Pickup / Delivery</button>
+      <button type="button" class="order-action-button" data-order-tab="contact" role="tab" aria-selected="false"><span aria-hidden="true">✉</span> Contact Customer</button>
+      <button type="button" class="order-action-button" data-order-tab="more" role="tab" aria-selected="false"><span aria-hidden="true">⋯</span> More</button>
+    </nav>
+
     {% if mod_reqs %}
-    <div class="card">
-      <div class="card-header">✏️ Modification Requests</div>
-      <div class="card-body" style="padding:0">
-        {% for req in mod_reqs %}
-        <div style="padding:1rem 1.25rem;border-bottom:1px solid var(--border)">
-          <div class="flex justify-between items-center mb-1">
-            <span class="badge {% if req.status=='PENDING' %}badge-orange{% elif req.status=='APPROVED' %}badge-green{% else %}badge-red{% endif %}">{{ req.status }}</span>
-            <span class="text-sm text-muted">{{ req.created_at.strftime('%d %b %Y') }}</span>
-          </div>
-          <p class="text-sm" style="margin-bottom:0.75rem">{{ req.description }}</p>
-          {% if req.status == 'PENDING' %}
-          <form method="POST" action="{{ url_for('admin.resolve_modification', req_id=req.id) }}">
-            <div class="flex gap-2 items-center flex-wrap">
-              <input class="form-control" type="number" name="price_diff" placeholder="Price diff (+ or -)" step="0.01" style="max-width:160px">
-              <button name="action" value="approve" class="btn btn-primary btn-sm">✅ Approve</button>
-              <button name="action" value="reject" class="btn btn-danger btn-sm">❌ Reject</button>
-            </div>
+    <section class="card order-modifications-card"><div class="card-header">✏️ Modification Requests</div><div class="card-body" style="padding:0">{% for req in mod_reqs %}<div style="padding:1rem 1.25rem;border-bottom:1px solid var(--border)"><div class="flex justify-between items-center mb-1"><span class="badge {% if req.status=='PENDING' %}badge-orange{% elif req.status=='APPROVED' %}badge-green{% else %}badge-red{% endif %}">{{ req.status }}</span><span class="text-sm text-muted">{{ req.created_at.strftime('%d %b %Y') }}</span></div><p class="text-sm" style="margin-bottom:0.75rem">{{ req.description }}</p>{% if req.status == 'PENDING' %}<form method="POST" action="{{ url_for('admin.resolve_modification', req_id=req.id) }}"><div class="flex gap-2 items-center flex-wrap"><input class="form-control" type="number" name="price_diff" placeholder="Price diff (+ or -)" step="0.01" style="max-width:160px"><button name="action" value="approve" class="btn btn-primary btn-sm">✅ Approve</button><button name="action" value="reject" class="btn btn-danger btn-sm">❌ Reject</button></div></form>{% endif %}</div>{% endfor %}</div></section>
+    {% endif %}
+
+    <section class="card order-management-panel">
+      <div class="order-management-content">
+        <section class="order-management-tab-panel is-active" data-order-panel="update">
+          <div class="order-panel-heading"><div><span class="portal-auth-kicker">Order management</span><h2>Update Status</h2></div></div>
+          <span class="badge {% if order.status=='DELIVERED' %}badge-green{% elif order.status in ['CANCELLED','REFUNDED'] %}badge-red{% elif order.status=='ON_HOLD' %}badge-orange{% else %}badge-brown{% endif %} mb-2" data-order-status="{{ order.id }}">Current: {{ order.status.replace('_', ' ') }}</span>
+          <form method="POST" action="{{ url_for('admin.update_order_status', order_id=order.id) }}" class="order-status-form">
+            <div class="form-group"><label class="form-label">Current Status</label><select class="form-control" name="status">{% for s in allowed_statuses %}<option value="{{ s }}" {% if order.status == s %}selected{% endif %}>{{ s.replace('_',' ') }}</option>{% endfor %}</select></div>
+            <div class="order-form-columns"><div class="form-group"><label class="form-label">Customer-visible Note</label><textarea class="form-control" name="customer_note" rows="3" placeholder="Optional update shown to the customer"></textarea></div><div class="form-group"><label class="form-label">Internal Note</label><textarea class="form-control" name="internal_note" rows="3" placeholder="Optional staff-only context"></textarea></div></div>
+            <div class="order-form-columns"><div class="form-group"><label class="form-label">Delay Reason</label><input class="form-control" name="delay_reason" placeholder="Required only for delayed orders"></div><div class="form-group"><label class="form-label">Updated Estimated Time</label><input class="form-control" type="datetime-local" name="delayed_until"></div></div>
+            <button type="submit" class="btn btn-primary">Update Status</button>
           </form>
-          {% endif %}
-        </div>
-        {% endfor %}
-      </div>
-    </div>
-    {% endif %}
-  </div>
+        </section>
 
-  <!-- Sidebar -->
-  <div style="display:flex;flex-direction:column;gap:1.5rem">
-    <!-- Update Status -->
-    <div class="card">
-      <div class="card-header">Update Status</div>
-      <div class="card-body">
-        <span class="badge {% if order.status=='DELIVERED' %}badge-green{% elif order.status=='CANCELLED' %}badge-red{% elif order.status=='ON_HOLD' %}badge-orange{% else %}badge-brown{% endif %} mb-2" data-order-status="{{ order.id }}">Current: {{ order.status.replace('_', ' ') }}</span>
-        <form method="POST" action="{{ url_for('admin.update_order_status', order_id=order.id) }}">
-          <div class="form-group">
-            <select class="form-control" name="status">
-              {% for s in allowed_statuses %}
-              <option value="{{ s }}" {% if order.status == s %}selected{% endif %}>{{ s.replace('_',' ') }}</option>
-              {% endfor %}
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Customer-visible Note</label>
-            <textarea class="form-control" name="customer_note" rows="2" placeholder="Optional update shown to the customer"></textarea>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Internal Note</label>
-            <textarea class="form-control" name="internal_note" rows="2" placeholder="Optional staff-only context"></textarea>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Delay Reason</label>
-            <input class="form-control" name="delay_reason" placeholder="Required only for delayed orders">
-          </div>
-          <div class="form-group">
-            <label class="form-label">Updated Estimated Time</label>
-            <input class="form-control" type="datetime-local" name="delayed_until">
-          </div>
-          <button type="submit" class="btn btn-primary btn-block">Update Status</button>
-        </form>
-      </div>
-    </div>
+        <section class="order-management-tab-panel" data-order-panel="history" hidden><div class="order-panel-heading"><h2>Status History</h2><span class="text-muted text-sm">Complete order timeline</span></div><div class="order-history-list">{% for event in status_history %}<div class="order-history-event"><span class="order-history-dot" aria-hidden="true"></span><div><strong>{{ event.new_status.replace('_',' ')|title }}</strong><div class="text-sm text-muted">{{ event.created_at.strftime('%d %b %Y, %I:%M %p') }} · {{ event.update_source }}</div>{% if event.customer_note %}<div class="text-sm">Customer: {{ event.customer_note }}</div>{% endif %}{% if event.internal_note %}<div class="text-sm text-muted">Internal: {{ event.internal_note }}</div>{% endif %}</div></div>{% else %}<p class="text-muted">No status history recorded yet.</p>{% endfor %}</div></section>
 
-    <div class="card">
-      <div class="card-header">Status History</div>
-      <div class="card-body">
-        {% for event in status_history %}
-        <p class="text-sm"><strong>{{ event.new_status.replace('_',' ')|title }}</strong><br><span class="text-muted">{{ event.created_at.strftime('%d %b %Y, %I:%M %p') }} · {{ event.update_source }}</span></p>
-        {% else %}
-        <p class="text-muted">No status history recorded yet.</p>
-        {% endfor %}
-      </div>
-    </div>
+        <section class="order-management-tab-panel" data-order-panel="payments" hidden><div class="order-panel-heading"><h2>Payments</h2></div>{% set payment_record = order.payment %}<div class="order-payment-grid"><div><span class="text-muted">Payment Method</span><strong>{{ order.payment_method or (payment_record.method if payment_record else '—') }}</strong></div><div><span class="text-muted">Payment Amount</span><strong>₹{{ '%.2f'|format((payment_record.amount if payment_record else order.total or 0)) }}</strong></div><div><span class="text-muted">Payment Status</span><strong><span class="badge {% if order.payment_status == 'PAID' %}badge-green{% elif order.payment_status in ['FAILED','CANCELLED'] %}badge-red{% else %}badge-orange{% endif %}">{{ order.payment_status }}</span></strong></div><div><span class="text-muted">Transaction / Reference</span><strong>{{ payment_record.transaction_id if payment_record and payment_record.transaction_id else '—' }}</strong></div></div>{% if payment_link %}<a href="{{ url_for('customer.payment_link_page', token=payment_link.token) }}" class="btn btn-outline mt-3">Open Payment Page</a>{% else %}<a href="{{ url_for('admin.order_payment_link', order_id=order.id) }}" class="btn btn-outline mt-3">Create Payment Page</a>{% endif %}</section>
 
-    {% if can_admin_manager and order.status not in ['DELIVERED', 'CANCELLED', 'REFUNDED'] %}
-    <div class="card">
-      <div class="card-header">{% if order.payment_status == 'PAID' %}Refund Order{% else %}Cancel Order{% endif %}</div>
-      <div class="card-body">
-        <form method="POST" action="{{ url_for('admin.cancel_or_refund_order', order_id=order.id) }}" data-confirm="{% if order.payment_status == 'PAID' %}Finalize this refund?{% else %}Finalize this cancellation?{% endif %}">
-          <input type="hidden" name="action" value="{% if order.payment_status == 'PAID' %}refund{% else %}cancel{% endif %}">
-          <div class="form-group">
-            <label class="form-label">Reason</label>
-            <textarea class="form-control" name="reason" rows="3" required placeholder="Customer request, item unavailable, duplicate order..."></textarea>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Stock handling</label>
-            <select class="form-control" name="stock_handling" required>
-              <option value="no_reverse">Stock not consumable, do not reverse</option>
-              <option value="reverse">Reverse to stock</option>
-            </select>
-            <div class="text-sm text-muted" style="margin-top:0.35rem">Use reversal only when ingredients/items can genuinely return to usable stock.</div>
-          </div>
-          <label class="text-sm" style="display:flex;gap:0.5rem;align-items:flex-start;margin-bottom:0.75rem">
-            <input type="checkbox" name="confirm_reversal" value="yes" required>
-            <span>I confirm this action is intentional and the stock choice is correct.</span>
-          </label>
-          <button type="submit" class="btn {% if order.payment_status == 'PAID' %}btn-danger{% else %}btn-outline{% endif %} btn-block">
-            {% if order.payment_status == 'PAID' %}Refund Order{% else %}Cancel Order{% endif %}
-          </button>
-        </form>
-      </div>
-    </div>
-    {% elif can_admin_manager and order.status == 'DELIVERED' %}
-    <div class="card">
-      <div class="card-header">Refund Controls</div>
-      <div class="card-body text-sm text-muted">Delivered orders are excluded from this workflow. Use a future post-delivery refund path so returns, quality claims, and tax handling can be reviewed separately.</div>
-    </div>
-    {% endif %}
+        <section class="order-management-tab-panel" data-order-panel="refunds" hidden><div class="order-panel-heading"><h2>Refund Controls</h2></div>{% if refunds %}<div class="order-refund-history">{% for refund in refunds %}<div class="flex justify-between gap-2"><span>₹{{ '%.2f'|format(refund.amount or 0) }} · {{ refund.reason or 'No reason provided' }}</span><span class="badge {% if refund.status == 'COMPLETED' %}badge-green{% else %}badge-orange{% endif %}">{{ refund.status }}</span></div>{% endfor %}</div>{% endif %}{% if can_admin_manager and order.status not in ['DELIVERED', 'CANCELLED', 'REFUNDED'] %}<form method="POST" action="{{ url_for('admin.cancel_or_refund_order', order_id=order.id) }}" data-confirm="{% if order.payment_status == 'PAID' %}Finalize this refund?{% else %}Finalize this cancellation?{% endif %}"><input type="hidden" name="action" value="{% if order.payment_status == 'PAID' %}refund{% else %}cancel{% endif %}"><div class="form-group"><label class="form-label">Refund Amount</label><input class="form-control" name="amount" type="number" step="0.01" min="0" value="{{ order.total }}" {% if order.payment_status != 'PAID' %}readonly{% endif %}></div><div class="form-group"><label class="form-label">Refund Reason</label><textarea class="form-control" name="reason" rows="3" required></textarea></div><div class="form-group"><label class="form-label">Stock handling</label><select class="form-control" name="stock_handling" required><option value="no_reverse">Stock not consumable, do not reverse</option><option value="reverse">Reverse to stock</option></select></div><label class="text-sm order-confirm-check"><input type="checkbox" name="confirm_reversal" value="yes" required><span>I confirm this action is intentional and the stock choice is correct.</span></label><button type="submit" class="btn btn-danger">Initiate Refund</button></form>{% else %}<p class="text-muted">No refund action is available for this order.</p>{% endif %}</section>
 
-    <!-- Assign Delivery -->
-    {% if agents and order.fulfillment_type != 'PICKUP' %}
-    <div class="card">
-      <div class="card-header">🚚 Assign Delivery</div>
-      <div class="card-body">
-        {% if order.delivery %}
-        <div class="badge badge-blue mb-2">Assigned to: {{ order.delivery.agent.name }}</div>
-        <a href="{{ url_for('delivery.order_detail', order_id=order.id) }}" class="btn btn-outline btn-block btn-sm" style="margin-bottom:0.75rem">Open Delivery View</a>
-        {% endif %}
-        <form method="POST" action="{{ url_for('admin.assign_delivery', order_id=order.id) }}">
-          <div class="form-group">
-            <select class="form-control" name="agent_id">
-              <option value="">— Select Agent —</option>
-              {% for a in agents %}<option value="{{ a.id }}" {% if order.delivery and order.delivery.agent_id == a.id %}selected{% endif %}>{{ a.name }} · {{ a.phone }}{% if not a.availability %} · Busy{% endif %}</option>{% endfor %}
-            </select>
-          </div>
-          <button type="submit" class="btn btn-primary btn-block">Assign</button>
-        </form>
-      </div>
-    </div>
-    {% endif %}
+        <section class="order-management-tab-panel" data-order-panel="summary" hidden><div class="order-panel-heading"><h2>Order Summary</h2></div>{% set taxable_amount = order.gst_taxable_amount or ((order.subtotal or 0) - (order.discount or 0) - (order.loyalty_discount or 0)) %}{% set cgst_amount = order.cgst_amount or ((order.gst_amount or 0) / 2) %}{% set sgst_amount = order.sgst_amount or ((order.gst_amount or 0) - cgst_amount) %}<div class="order-summary-lines"><div><span>Subtotal</span><strong>₹{{ order.subtotal|int }}</strong></div>{% if order.discount > 0 %}<div><span>Discount</span><strong>−₹{{ order.discount|int }}</strong></div>{% endif %}{% if order.loyalty_discount > 0 %}<div><span>Loyalty Discount</span><strong>−₹{{ order.loyalty_discount|int }}</strong></div>{% endif %}<div><span>Taxable Value</span><strong>₹{{ '%.2f'|format(taxable_amount or 0) }}</strong></div><div><span>CGST</span><strong>₹{{ '%.2f'|format(cgst_amount or 0) }}</strong></div><div><span>SGST</span><strong>₹{{ '%.2f'|format(sgst_amount or 0) }}</strong></div><div><span>Delivery</span><strong>{% if order.delivery_charge == 0 %}FREE{% else %}₹{{ order.delivery_charge|int }}{% endif %}</strong></div><div class="order-summary-total"><span>Total</span><strong>₹{{ order.total|int }}</strong></div></div><p class="text-sm text-muted mt-2">Tax source: {{ order.gst_order_source_label }} · {{ order.gst_liability_label }}</p></section>
 
-    <!-- Order Summary -->
-    <div class="card">
-      <div class="card-header">💳 Payment</div>
-      <div class="card-body">
-        {% set taxable_amount = order.gst_taxable_amount or ((order.subtotal or 0) - (order.discount or 0) - (order.loyalty_discount or 0)) %}
-        {% set cgst_amount = order.cgst_amount or ((order.gst_amount or 0) / 2) %}
-        {% set sgst_amount = order.sgst_amount or ((order.gst_amount or 0) - cgst_amount) %}
-        <div class="flex justify-between mb-1"><span class="text-muted">Subtotal</span><span>₹{{ order.subtotal|int }}</span></div>
-        {% if order.discount > 0 %}<div class="flex justify-between mb-1" style="color:var(--sage)"><span>Discount</span><span>−₹{{ order.discount|int }}</span></div>{% endif %}
-        {% if order.loyalty_discount > 0 %}<div class="flex justify-between mb-1" style="color:var(--sage)"><span>Loyalty Discount</span><span>−₹{{ order.loyalty_discount|int }}</span></div>{% endif %}
-        <div class="flex justify-between mb-1"><span class="text-muted">Taxable Value</span><span>₹{{ '%.2f'|format(taxable_amount or 0) }}</span></div>
-        <div class="flex justify-between mb-1"><span class="text-muted">CGST ({{ ((order.gst_rate or 0) / 2)|round(3) }}%)</span><span>₹{{ '%.2f'|format(cgst_amount or 0) }}</span></div>
-        <div class="flex justify-between mb-1"><span class="text-muted">SGST ({{ ((order.gst_rate or 0) / 2)|round(3) }}%)</span><span>₹{{ '%.2f'|format(sgst_amount or 0) }}</span></div>
-        <div class="flex justify-between mb-1"><span class="text-muted">Delivery</span><span>{% if order.delivery_charge == 0 %}FREE{% else %}₹{{ order.delivery_charge|int }}{% endif %}</span></div>
-        <div class="divider"></div>
-        <div class="flex justify-between"><span style="font-weight:600">Total</span><span style="font-family:var(--font-display);font-size:1.25rem;font-weight:700;color:var(--caramel)">₹{{ order.total|int }}</span></div>
-        <p class="text-sm text-muted mt-2">Tax source: {{ order.gst_order_source_label }} · {{ order.gst_liability_label }}</p>
-        {% if order.gst_invoice_note %}
-        <p class="text-sm text-muted">{{ order.gst_invoice_note }}</p>
-        {% endif %}
-        <div class="mt-2 flex gap-1 flex-wrap">
-          <span class="badge {% if order.payment_status=='PAID' %}badge-green{% else %}badge-orange{% endif %}">{{ order.payment_status }}</span>
-          <span class="badge badge-brown">{{ order.payment_method }}</span>
-          {% if order.payment and order.payment.method and order.payment_method == 'COD' and order.payment_status == 'PAID' %}
-          <span class="badge badge-blue">{{ order.payment.method.replace('COD_', 'Collected via ') }}</span>
-          {% endif %}
-        </div>
-        {% if payment_link %}
-        <a href="{{ url_for('customer.payment_link_page', token=payment_link.token) }}" class="btn btn-outline btn-block mt-3">Open Payment Page</a>
-        {% else %}
-        <a href="{{ url_for('admin.order_payment_link', order_id=order.id) }}" class="btn btn-outline btn-block mt-3">Create Payment Page</a>
-        {% endif %}
-      </div>
-    </div>
+        <section class="order-management-tab-panel" data-order-panel="pickup" hidden><div class="order-panel-heading"><h2>Pickup / Delivery</h2></div><div class="order-pickup-summary"><strong>{{ order.fulfillment_type.replace('_', ' ').title() if order.fulfillment_type else 'Delivery' }}</strong><span>{{ order.address_line1 }}{% if order.address_line2 %}, {{ order.address_line2 }}{% endif %}, {{ order.city }} — {{ order.pincode }}</span><span>📞 {{ order.phone }} · 🕐 {{ order.delivery_slot }} · 📅 {{ order.delivery_date }}</span></div>{% if order_qr_data_uri %}<img src="{{ order_qr_data_uri }}" alt="Order verification QR" class="order-qr-image">{% endif %}<p class="text-sm text-muted">Scan to verify pickup or final delivery without duplicate completion.</p><code class="order-qr-url">{{ qr_verification_url }}?token={{ order.qr_token }}</code></section>
 
-    <!-- Contact Customer -->
-    <div class="card">
-      <div class="card-header">🔐 Pickup / Delivery QR</div>
-      <div class="card-body" style="text-align:center">
-        {% if order_qr_data_uri %}
-        <img src="{{ order_qr_data_uri }}" alt="Order verification QR" style="width:180px;height:180px;margin:0 auto 0.75rem;border-radius:1rem;border:1px solid var(--border);padding:0.75rem;background:white">
-        {% endif %}
-        <p class="text-sm text-muted">Scan to verify pickup or final delivery without duplicate completion.</p>
-        <code style="display:block;word-break:break-all">{{ qr_verification_url }}?token={{ order.qr_token }}</code>
-      </div>
-    </div>
+        <section class="order-management-tab-panel" data-order-panel="contact" hidden><div class="order-panel-heading"><h2>Contact Customer</h2></div><div class="order-contact-actions"><a href="{{ url_for('admin.chat_thread', customer_id=order.user_id) }}" class="btn btn-outline">💬 Open Support Thread</a><a href="tel:{{ order.phone }}" class="btn btn-ghost">📞 Call Customer</a></div></section>
 
-    <!-- Contact Customer -->
-    <div class="card">
-      <div class="card-header">Contact Customer</div>
-      <div class="card-body" style="display:flex;flex-direction:column;gap:0.75rem">
-        <a href="{{ url_for('admin.chat_thread', customer_id=order.user_id) }}" class="btn btn-outline btn-block">💬 Open Support Thread</a>
-        <a href="tel:{{ order.phone }}" class="btn btn-ghost btn-block">📞 Call</a>
+        <section class="order-management-tab-panel" data-order-panel="cancel" hidden><div class="order-panel-heading"><h2>Cancel Order</h2></div>{% if can_admin_manager and order.status not in ['DELIVERED', 'CANCELLED', 'REFUNDED'] %}<form method="POST" action="{{ url_for('admin.cancel_or_refund_order', order_id=order.id) }}" data-confirm="Finalize this cancellation?"><input type="hidden" name="action" value="cancel"><div class="form-group"><label class="form-label">Reason</label><textarea class="form-control" name="reason" rows="3" required placeholder="Customer request, item unavailable, duplicate order..."></textarea></div><div class="form-group"><label class="form-label">Stock handling</label><select class="form-control" name="stock_handling" required><option value="no_reverse">Stock not consumable, do not reverse</option><option value="reverse">Reverse to stock</option></select></div><label class="text-sm order-confirm-check"><input type="checkbox" name="confirm_reversal" value="yes" required><span>I confirm this action is intentional and the stock choice is correct.</span></label><button type="submit" class="btn btn-danger">Cancel Order</button></form>{% else %}<p class="text-muted">This order cannot be cancelled in its current state.</p>{% endif %}</section>
+
+        <section class="order-management-tab-panel" data-order-panel="more" hidden><div class="order-panel-heading"><h2>More Order Actions</h2></div>{% if agents and order.fulfillment_type != 'PICKUP' %}<form method="POST" action="{{ url_for('admin.assign_delivery', order_id=order.id) }}" class="order-more-form"><label class="form-label">Assign Delivery Agent</label><select class="form-control" name="agent_id"><option value="">— Select Agent —</option>{% for a in agents %}<option value="{{ a.id }}" {% if order.delivery and order.delivery.agent_id == a.id %}selected{% endif %}>{{ a.name }} · {{ a.phone }}{% if not a.availability %} · Busy{% endif %}</option>{% endfor %}</select><button type="submit" class="btn btn-primary mt-2">Assign Delivery</button></form>{% endif %}<a href="{{ url_for('delivery.order_detail', order_id=order.id) }}" class="btn btn-outline mt-3">Open Delivery View</a></section>
       </div>
-    </div>
-    </div>
-  </div>
-</div>
+    </section>
+  </main>
 </div>
 {% endblock %}

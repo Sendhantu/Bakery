@@ -1,229 +1,185 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Inventory - Admin{% endblock %}
 {% block content %}
-<div class="flex justify-between items-center mb-4 gap-2 flex-wrap">
-  <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown)">📦 Inventory</h1>
-  <div class="flex gap-2 flex-wrap">
-    <a href="{{ url_for('admin.inventory', view='products') }}" class="btn btn-sm {% if inventory_view == 'products' %}btn-primary{% else %}btn-outline{% endif %}">Product Inventory</a>
-    <a href="{{ url_for('admin.inventory', view='materials') }}" class="btn btn-sm {% if inventory_view == 'materials' %}btn-primary{% else %}btn-outline{% endif %}">Raw Material Inventory</a>
-    <a href="{{ url_for('admin.raw_materials') }}" class="btn btn-outline btn-sm">Full Material Manager</a>
-  </div>
-</div>
-
-<div class="stat-grid" style="margin-bottom:1.5rem">
-  <div class="stat-card green"><span class="stat-icon">🟢</span><div class="stat-value">{{ live_products }}</div><div class="stat-label">Live Products</div></div>
-  <div class="stat-card brown"><span class="stat-icon">⏸️</span><div class="stat-value">{{ inactive_products }}</div><div class="stat-label">Inactive Products</div></div>
-  <div class="stat-card rose"><span class="stat-icon">⚠️</span><div class="stat-value">{{ low_variant_count }}</div><div class="stat-label">Low Stock Variants</div></div>
-  <div class="stat-card orange"><span class="stat-icon">📭</span><div class="stat-value">{{ out_of_stock_count }}</div><div class="stat-label">Out of Stock Variants</div></div>
-  <div class="stat-card brown"><span class="stat-icon">🧂</span><div class="stat-value">{{ raw_material_alerts }}</div><div class="stat-label">Material Alerts</div></div>
-</div>
-
-{% if inventory_view == 'products' %}
-<section class="card inventory-panel inventory-panel-full">
-  <div class="card-header inventory-panel-header">
+<div class="page-wrap inventory-dashboard" data-inventory-dashboard>
+  <header class="inventory-dashboard-header">
     <div>
-      <span class="portal-auth-kicker">Product Inventory</span>
-      <strong>Full-screen product stock, sales and recipe readiness</strong>
+      <h1>📦 Inventory</h1>
+      <p>Monitor product stock, availability, sales and material readiness.</p>
     </div>
-    <a href="{{ url_for('admin.products') }}" class="btn btn-ghost btn-sm">Open Product List</a>
-  </div>
-  <div class="inventory-card-list inventory-card-list-wide">
-    {% for item in product_inventory_cards %}
-    {% set p = item.product %}
-    <article class="inventory-product-card">
-      <div class="inventory-product-head">
-        <div>
-          <h3>{{ p.name }}</h3>
-          <div class="inventory-badge-row">
-            <span class="badge {% if p.is_active %}badge-green{% else %}badge-red{% endif %}">{% if p.is_active %}Live{% else %}Inactive{% endif %}</span>
-            <span class="badge {% if item.recipe_status == 'ready' %}badge-green{% elif item.recipe_status == 'low_stock' %}badge-orange{% elif item.recipe_status == 'not_configured' %}badge-brown{% else %}badge-red{% endif %}">
-              {% if item.recipe_status == 'ready' %}Recipe ready{% elif item.recipe_status == 'low_stock' %}Material low{% elif item.recipe_status == 'not_configured' %}Recipe not configured{% else %}Material blocked{% endif %}
-            </span>
-          </div>
-        </div>
-        <div class="inventory-card-actions">
-          <div class="inventory-product-price">₹{{ p.base_price|int }}</div>
-          <a href="{{ url_for('admin.edit_product', product_id=p.id) }}" class="btn btn-outline btn-sm">Edit</a>
-        </div>
+    <nav class="inventory-dashboard-nav" aria-label="Inventory sections">
+      <a href="{{ url_for('admin.inventory') }}" class="btn btn-primary btn-sm">Product Inventory</a>
+      <a href="{{ url_for('admin.raw_materials') }}" class="btn btn-outline btn-sm">Raw Material Inventory</a>
+    </nav>
+  </header>
+
+  <section class="inventory-kpi-grid" aria-label="Inventory summary">
+    <div class="inventory-kpi-card is-live"><span>Live</span><strong>{{ live_products }}</strong><small>Live Products</small></div>
+    <div class="inventory-kpi-card is-inactive"><span>Paused</span><strong>{{ inactive_products }}</strong><small>Inactive Products</small></div>
+    <div class="inventory-kpi-card is-low"><span>Low</span><strong>{{ low_variant_count }}</strong><small>Low Stock Variants</small></div>
+    <div class="inventory-kpi-card is-out"><span>Out</span><strong>{{ out_of_stock_count }}</strong><small>Out of Stock Variants</small></div>
+    <div class="inventory-kpi-card is-alert"><span>Alert</span><strong>{{ raw_material_alerts }}</strong><small>Material Alerts</small></div>
+  </section>
+
+  <section class="card inventory-panel inventory-panel-full">
+    <div class="inventory-toolbar">
+      <div>
+        <span class="portal-auth-kicker">Product Inventory</span>
+        <strong>{{ product_inventory_cards|length }} products</strong>
       </div>
-
-      <div class="inventory-main-grid">
-        <div class="inventory-main-metric"><span>Total Stock</span><strong>{{ item.total_stock }}</strong></div>
-        <div class="inventory-main-metric"><span>Variants</span><strong>{{ item.variant_count }}</strong></div>
-        <div class="inventory-main-metric"><span>Low Stock</span><strong>{{ item.low_variant_count }}</strong></div>
-        <div class="inventory-main-metric"><span>Out of Stock</span><strong>{{ item.out_variant_count }}</strong></div>
-        <div class="inventory-main-metric"><span>Month Sold</span><strong>{{ item.sales.month }}</strong></div>
+      <div class="inventory-toolbar-controls">
+        <label>
+          <span class="sr-only">Search products</span>
+          <input class="form-control" type="search" placeholder="Search products..." data-inventory-search>
+        </label>
+        <label>
+          <span class="sr-only">Filter by status</span>
+          <select class="form-control" data-inventory-status-filter>
+            <option value="all">All statuses</option>
+            <option value="live">Live</option>
+            <option value="inactive">Inactive</option>
+          </select>
+        </label>
+        <label>
+          <span class="sr-only">Filter by stock</span>
+          <select class="form-control" data-inventory-stock-filter>
+            <option value="all">All stock</option>
+            <option value="low">Low Stock</option>
+            <option value="out">Out of Stock</option>
+            <option value="healthy">Healthy</option>
+          </select>
+        </label>
+        <label>
+          <span class="sr-only">Sort products</span>
+          <select class="form-control" data-inventory-sort>
+            <option value="name-asc">Name A-Z</option>
+            <option value="stock-asc">Stock Low to High</option>
+            <option value="stock-desc">Stock High to Low</option>
+            <option value="month-desc">Month Sold High to Low</option>
+            <option value="price-asc">Price Low to High</option>
+            <option value="price-desc">Price High to Low</option>
+          </select>
+        </label>
+        <a href="{{ url_for('admin.products') }}" class="btn btn-ghost btn-sm">Open Product List</a>
       </div>
+    </div>
 
-      <details class="inventory-details">
-        <summary class="btn btn-ghost btn-sm">Details</summary>
-        <div class="inventory-sales-grid">
-          {% for period in inventory_periods %}
-          <div class="inventory-sales-tile">
-            <span>{{ inventory_period_labels[period] }}</span>
-            <strong>{{ item.sales[period] }}</strong>
-            <small>units sold</small>
+    <div class="inventory-row-list" data-inventory-list>
+      {% for item in product_inventory_cards %}
+      {% set p = item.product %}
+      {% set stock_state = 'out' if item.out_variant_count > 0 else ('low' if item.low_variant_count > 0 else 'healthy') %}
+      <article class="inventory-product-row"
+               data-inventory-item
+               data-name="{{ p.name|lower }}"
+               data-status="{{ 'live' if p.is_active else 'inactive' }}"
+               data-stock="{{ stock_state }}"
+               data-total-stock="{{ item.total_stock }}"
+               data-month-sold="{{ item.sales.month }}"
+               data-price="{{ p.base_price }}">
+        <div class="inventory-row-main">
+          <img src="{{ p.image_src }}"
+               alt="{{ p.name }}"
+               class="inventory-product-thumb"
+               data-fallback-src="{{ p.fallback_image_src }}"
+               style="--product-image-fit: {{ p.image_object_fit }}; --product-image-position: {{ p.image_object_position }};">
+          <div class="inventory-product-identity">
+            <h2>{{ p.name }}</h2>
+            <div class="inventory-badge-row">
+              <span class="badge {% if p.is_active %}badge-green{% else %}badge-brown{% endif %}">{% if p.is_active %}Live{% else %}Inactive{% endif %}</span>
+              <span class="badge {% if item.recipe_status == 'ready' %}badge-green{% elif item.recipe_status == 'low_stock' %}badge-orange{% elif item.recipe_status == 'not_configured' %}badge-brown{% else %}badge-red{% endif %}">
+                {% if item.recipe_status == 'ready' %}Recipe Ready{% elif item.recipe_status == 'low_stock' %}Low Material{% elif item.recipe_status == 'not_configured' %}Not Configured{% else %}Material Blocked{% endif %}
+              </span>
+            </div>
           </div>
-          {% endfor %}
+          <div class="inventory-row-metrics">
+            <div><span>Stock</span><strong>{{ item.total_stock }}</strong></div>
+            <div><span>Variants</span><strong>{{ item.variant_count }}</strong></div>
+            <div class="{% if item.low_variant_count > 0 %}is-warning{% endif %}"><span>Low</span><strong>{{ item.low_variant_count }}</strong></div>
+            <div class="{% if item.out_variant_count > 0 %}is-danger{% endif %}"><span>Out</span><strong>{{ item.out_variant_count }}</strong></div>
+            <div><span>Month Sold</span><strong>{{ item.sales.month }}</strong></div>
+            <div><span>Price</span><strong>₹{{ p.base_price|int }}</strong></div>
+          </div>
+          <div class="inventory-row-actions">
+            <a href="{{ url_for('admin.edit_product', product_id=p.id) }}" class="btn btn-outline btn-sm">Edit</a>
+          </div>
         </div>
+        <details class="inventory-details">
+          <summary class="btn btn-ghost btn-sm">Details</summary>
+          <div class="inventory-expanded">
+            <div class="inventory-sales-grid">
+              {% for period in inventory_periods %}
+              <div class="inventory-sales-tile">
+                <span>{{ inventory_period_labels[period] }}</span>
+                <strong>{{ item.sales[period] }}</strong>
+                <small>units sold</small>
+              </div>
+              {% endfor %}
+            </div>
 
-        <div class="inventory-detail-grid">
-          <div class="inventory-detail-box">
-            <h4>Best Branch</h4>
-            {% if item.best_branch %}
-            <p><strong>{{ item.best_branch.name }}</strong></p>
-            <p class="text-sm text-muted">{{ item.best_branch.units }} units this year · ₹{{ item.best_branch.revenue|int }}</p>
-            {% else %}
-            <p class="text-sm text-muted">No paid delivered sales yet.</p>
-            {% endif %}
-          </div>
-          <div class="inventory-detail-box">
-            <h4>Raw Materials Needed</h4>
-            {% if item.materials %}
-            <div class="inventory-material-mini-list">
-              {% for material in item.materials %}
-              <div class="inventory-material-mini">
-                <span>{{ material.name }}</span>
-                <small>
-                  Need {{ material.required }} {{ material.unit }} · Available {{ material.stock }} {{ material.unit }}
-                  {% if material.can_make is not none %} · Makes {{ material.can_make }}{% endif %}
-                </small>
-                <span class="badge {% if material.status == 'out_of_stock' %}badge-red{% elif material.status == 'low_stock' %}badge-orange{% else %}badge-green{% endif %}">
-                  {% if material.status == 'out_of_stock' %}Out{% elif material.status == 'low_stock' %}Low{% else %}OK{% endif %}
+            <div class="inventory-detail-grid">
+              <div class="inventory-detail-box">
+                <h4>Best Branch</h4>
+                {% if item.best_branch %}
+                <p><strong>{{ item.best_branch.name }}</strong></p>
+                <p class="text-sm text-muted">{{ item.best_branch.units }} units this year · ₹{{ item.best_branch.revenue|int }}</p>
+                {% else %}
+                <p class="text-sm text-muted">No paid delivered sales yet.</p>
+                {% endif %}
+              </div>
+              <div class="inventory-detail-box">
+                <h4>Raw Materials Needed</h4>
+                {% if item.materials %}
+                <div class="inventory-material-mini-list">
+                  {% for material in item.materials %}
+                  <div class="inventory-material-mini">
+                    <span>{{ material.name }}</span>
+                    <small>
+                      Need {{ material.required }} {{ material.unit }} · Available {{ material.stock }} {{ material.unit }}
+                      {% if material.can_make is not none %} · Makes {{ material.can_make }}{% endif %}
+                    </small>
+                    <span class="badge {% if material.status == 'out_of_stock' %}badge-red{% elif material.status == 'low_stock' %}badge-orange{% else %}badge-green{% endif %}">
+                      {% if material.status == 'out_of_stock' %}Out{% elif material.status == 'low_stock' %}Low{% else %}OK{% endif %}
+                    </span>
+                  </div>
+                  {% endfor %}
+                </div>
+                {% else %}
+                <p class="text-sm text-muted">No recipe materials linked yet.</p>
+                {% endif %}
+              </div>
+            </div>
+
+            <div class="inventory-variant-list">
+              {% for v in item.variants %}
+              <form method="POST" action="{{ url_for('admin.update_stock') }}" class="inventory-variant-row" data-variant-id="{{ v.id }}">
+                <input type="hidden" name="variant_id" value="{{ v.id }}">
+                <input type="hidden" name="expected_version" value="{{ v.version }}">
+                <div>
+                  <strong>{{ v.name }}</strong>
+                  <span class="text-sm text-muted">{{ v.branch.name if v.branch else 'All branches' }}</span>
+                </div>
+                <span class="badge {% if v.stock==0 %}badge-red{% elif v.stock<=5 %}badge-orange{% else %}badge-green{% endif %}" data-stock-status="{{ v.id }}">
+                  {% if v.stock==0 %}Out of Stock{% elif v.stock<=5 %}Low Stock{% else %}OK{% endif %}
                 </span>
-              </div>
+                <input class="form-control" type="number" name="stock" value="{{ v.stock }}" min="0" data-stock-input="{{ v.id }}">
+                <button type="submit" class="btn btn-primary btn-sm">Save</button>
+              </form>
               {% endfor %}
             </div>
-            {% else %}
-            <p class="text-sm text-muted">No recipe materials linked yet.</p>
-            {% endif %}
           </div>
-        </div>
-
-        <div class="inventory-variant-list">
-          {% for v in item.variants %}
-          <form method="POST" action="{{ url_for('admin.update_stock') }}" class="inventory-variant-row" data-variant-id="{{ v.id }}">
-            <input type="hidden" name="variant_id" value="{{ v.id }}">
-            <input type="hidden" name="expected_version" value="{{ v.version }}">
-            <div>
-              <strong>{{ v.name }}</strong>
-              <span class="text-sm text-muted">{{ v.branch.name if v.branch else 'All branches' }}</span>
-            </div>
-            <span class="badge {% if v.stock==0 %}badge-red{% elif v.stock<=5 %}badge-orange{% else %}badge-green{% endif %}" data-stock-status="{{ v.id }}">
-              {% if v.stock==0 %}Out of Stock{% elif v.stock<=5 %}Low Stock{% else %}OK{% endif %}
-            </span>
-            <input class="form-control" type="number" name="stock" value="{{ v.stock }}" min="0" data-stock-input="{{ v.id }}">
-            <button type="submit" class="btn btn-primary btn-sm">Save</button>
-          </form>
-          {% endfor %}
-        </div>
-      </details>
-    </article>
-    {% else %}
-    <div class="category-empty-state">
-      <strong>No product variants yet.</strong>
-      <span class="text-sm text-muted">Add products and variants to start tracking stock.</span>
-    </div>
-    {% endfor %}
-  </div>
-</section>
-{% else %}
-<section class="card inventory-panel inventory-panel-full">
-  <div class="card-header inventory-panel-header">
-    <div>
-      <span class="portal-auth-kicker">Raw Material Inventory</span>
-      <strong>Full-screen material stock, vendors and receiving history</strong>
-    </div>
-    <a href="{{ url_for('admin.raw_materials') }}" class="btn btn-ghost btn-sm">Open Full Material Manager</a>
-  </div>
-  <div class="inventory-card-list inventory-card-list-wide">
-    {% for item in raw_material_inventory_cards %}
-    {% set material = item.material %}
-    <article class="inventory-material-card">
-      <div class="inventory-product-head">
-        <div>
-          <h3>{{ material.name }}</h3>
-          <div class="inventory-badge-row">
-            <span class="badge {% if material.stock_status == 'out_of_stock' %}badge-red{% elif material.stock_status == 'low_stock' %}badge-orange{% else %}badge-green{% endif %}">
-              {% if material.stock_status == 'out_of_stock' %}Out of Stock{% elif material.stock_status == 'low_stock' %}Low Stock{% else %}In Stock{% endif %}
-            </span>
-            <span class="badge {% if material.is_active %}badge-blue{% else %}badge-brown{% endif %}">
-              {% if material.is_active %}Active{% else %}Inactive{% endif %}
-            </span>
-          </div>
-        </div>
-        <div class="inventory-card-actions">
-          <div class="inventory-product-price">{{ material.stock }} {{ material.unit }}</div>
-          <a href="{{ url_for('admin.material_detail', material_id=material.id) }}" class="btn btn-outline btn-sm">Edit</a>
-        </div>
+        </details>
+      </article>
+      {% else %}
+      <div class="category-empty-state">
+        <strong>No product variants yet.</strong>
+        <span class="text-sm text-muted">Add products and variants to start tracking stock.</span>
       </div>
-
-      <div class="inventory-main-grid">
-        <div class="inventory-main-metric"><span>Reorder Level</span><strong>{{ material.reorder_level or 0 }}</strong></div>
-        <div class="inventory-main-metric"><span>Value</span><strong>₹{{ material.inventory_value|int }}</strong></div>
-        <div class="inventory-main-metric"><span>Unit Cost</span><strong>₹{{ material.cost_per_unit|int }}</strong></div>
-        <div class="inventory-main-metric"><span>Supplier</span><strong>{{ material.supplier or 'Not linked' }}</strong></div>
+      {% endfor %}
+      <div class="inventory-empty-filter hidden" data-inventory-empty>
+        <strong>No products match these filters.</strong>
+        <span>Try another search, status, stock state or sort option.</span>
       </div>
-
-      <details class="inventory-details">
-        <summary class="btn btn-ghost btn-sm">Details</summary>
-        <div class="inventory-detail-grid">
-          <div class="inventory-detail-box">
-            <h4>Vendor Details</h4>
-            {% if item.vendors %}
-            <div class="inventory-material-mini-list">
-              {% for vendor_link in item.vendors %}
-              <div class="inventory-material-mini">
-                <span>{{ vendor_link.vendor.name }}</span>
-                <small>
-                  {% if vendor_link.vendor.phone %}{{ vendor_link.vendor.phone }}{% endif %}
-                  {% if vendor_link.vendor.email %}{% if vendor_link.vendor.phone %} · {% endif %}{{ vendor_link.vendor.email }}{% endif %}
-                  {% if vendor_link.last_unit_cost %} · Last ₹{{ vendor_link.last_unit_cost|int }}{% endif %}
-                </small>
-              </div>
-              {% endfor %}
-            </div>
-            {% elif material.supplier %}
-            <p><strong>{{ material.supplier }}</strong></p>
-            <p class="text-sm text-muted">Supplier name saved on material record.</p>
-            {% else %}
-            <p class="text-sm text-muted">No vendor linked yet.</p>
-            {% endif %}
-          </div>
-
-          <div class="inventory-detail-box">
-            <h4>Last Material Received</h4>
-            {% if item.last_receipt %}
-            <p><strong>{{ item.last_receipt.vendor_name }}</strong></p>
-            <p class="text-sm text-muted">
-              PO #{{ item.last_receipt.purchase_order_id }} ·
-              {{ item.last_receipt.quantity }} {{ material.unit }} received
-              {% if item.last_receipt.received_at %}on {{ item.last_receipt.received_at.strftime('%d %b %Y') }}{% endif %}
-            </p>
-            {% elif item.last_movement %}
-            <p><strong>{{ item.last_movement.reason.replace('_', ' ')|title }}</strong></p>
-            <p class="text-sm text-muted">{{ item.last_movement.change_amount }} {{ material.unit }} on {{ item.last_movement.created_at.strftime('%d %b %Y') }}</p>
-            {% else %}
-            <p class="text-sm text-muted">No received stock history yet.</p>
-            {% endif %}
-          </div>
-        </div>
-
-        <form method="POST" action="{{ url_for('admin.update_raw_material_stock') }}" class="inventory-material-update">
-          <input type="hidden" name="material_id" value="{{ material.id }}">
-          <label class="text-sm text-muted">Quick stock update</label>
-          <input class="form-control" type="number" name="stock" value="{{ material.stock }}" min="0" step="0.01">
-          <button type="submit" class="btn btn-primary btn-sm">Save</button>
-        </form>
-      </details>
-    </article>
-    {% else %}
-    <div class="category-empty-state">
-      <strong>No raw materials yet.</strong>
-      <span class="text-sm text-muted">Add raw materials before linking recipes or vendors.</span>
     </div>
-    {% endfor %}
-  </div>
-</section>
-{% endif %}
+  </section>
+</div>
 {% endblock %}

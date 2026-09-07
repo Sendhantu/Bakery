@@ -55,12 +55,16 @@ class Category(db.Model):
     @property
     def image_src(self):
         from flask import url_for
-        if self.image_url:
-            return self.image_url
-        if self.image and self.image.startswith(('http://', 'https://')):
-            return self.image
-        if self.image:
-            return url_for('static', filename=f'images/categories/{self.image}')
+
+        image_url = (self.image_url or '').strip()
+        if image_url.startswith(('http://', 'https://', '/static/')):
+            return image_url
+
+        image = (self.image or '').strip()
+        if image.startswith(('http://', 'https://', '/static/')):
+            return image
+        if image:
+            return url_for('static', filename=f'images/categories/{image}')
         return self.fallback_image_src
 
     @property
@@ -104,6 +108,11 @@ class Product(db.Model):
     reviews      = db.relationship('Review', backref='product', lazy='dynamic')
     order_items  = db.relationship('OrderItem', backref='product', lazy='dynamic')
     recipe_items = db.relationship('ProductMaterial', backref='product', lazy='dynamic', cascade='all, delete-orphan')
+    search_analytics = db.relationship(
+        'SearchAnalytics',
+        back_populates='product',
+        cascade='all, delete-orphan',
+    )
 
     __table_args__ = (
         db.Index('idx_product_active_category', 'is_active', 'category_id'),

@@ -2,13 +2,23 @@
 {% block title %}Demand Insights - Admin{% endblock %}
 
 {% block content %}
+{% set required_days = config.min_history_days %}
+{% set sales_days = history.sales_days %}
+{% set sales_ready = history.sales_history_sufficient %}
+{% set sales_percent = (sales_days / required_days * 100) if required_days else 0 %}
+{% set sales_progress = 100 if sales_percent > 100 else sales_percent %}
+{% set weather_status = forecast.status or 'unavailable' %}
+{% set weather_connected = weather_status in ['ok', 'stale'] %}
+{% set first_advisory = advisories[0] if advisories else none %}
+{% set advisory_confidence = first_advisory.confidence if first_advisory else 'low' %}
+{% set mode_label = 'AI-assisted insight' if narrative.available else 'Rule-based insight' %}
 <div class="page-wrap demand-insights-page">
-  <div class="flex justify-between items-center mb-4 gap-2 flex-wrap">
-    <div>
-      <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown);margin-bottom:0.2rem">Demand Insights</h1>
-      <p class="text-muted text-sm">Advisory prep signals from paid sales history, cached weather context, and logged local events.</p>
+  <div class="demand-header">
+    <div class="demand-header-copy">
+      <h1>Demand Insights</h1>
+      <p>Plan production using sales history, weather and local events.</p>
     </div>
-    <div class="flex gap-2 flex-wrap">
+    <div class="demand-header-actions">
       <form method="POST" action="{{ url_for('admin.refresh_demand_weather') }}">
         <button type="submit" class="btn btn-outline btn-sm">Refresh Weather</button>
       </form>
@@ -17,180 +27,315 @@
     </div>
   </div>
 
-  <div class="card" style="margin-bottom:1rem">
-    <div class="card-header" style="display:flex;justify-content:space-between;gap:1rem;align-items:center;flex-wrap:wrap">
-      <div>
-        <div>Advisory Summary</div>
-        <div class="text-sm text-muted">Generated {{ generated_at.strftime('%d %b %Y, %H:%M') }}</div>
-      </div>
-      <span class="badge {% if narrative.available %}badge-green{% else %}badge-brown{% endif %}">
-        {{ 'Ollama phrasing' if narrative.available else 'Deterministic phrasing' }}
-      </span>
-    </div>
-    <div class="card-body">
-      <p style="margin:0;color:var(--brown);font-weight:600">{{ narrative.text }}</p>
-      <div class="text-sm text-muted" style="margin-top:0.75rem">{{ history.message }}</div>
-    </div>
+  <div class="demand-summary-grid" aria-label="Demand planning summary">
+    <section class="demand-summary-card">
+      <div class="demand-summary-label">Sales History</div>
+      <div class="demand-summary-value">{{ sales_days }} / {{ required_days }} days</div>
+      <span class="badge {{ 'badge-green' if sales_ready else 'badge-orange' }}">{{ 'Ready' if sales_ready else 'Building data' }}</span>
+    </section>
+    <section class="demand-summary-card">
+      <div class="demand-summary-label">Weather</div>
+      <div class="demand-summary-value">{{ 'Connected' if weather_connected else ('Not configured' if weather_status == 'not_configured' else 'Unavailable') }}</div>
+      <span class="badge {{ 'badge-green' if weather_connected else ('badge-orange' if weather_status == 'not_configured' else 'badge-red') }}">{{ weather_status|replace('_', ' ')|title }}</span>
+    </section>
+    <section class="demand-summary-card">
+      <div class="demand-summary-label">Local Events</div>
+      <div class="demand-summary-value">{{ upcoming_events|length }} upcoming</div>
+      <span class="badge {{ 'badge-green' if upcoming_events else 'badge-brown' }}">{{ recent_events|length }} recent</span>
+    </section>
+    <section class="demand-summary-card">
+      <div class="demand-summary-label">Prep Advisories</div>
+      <div class="demand-summary-value" data-demand-count>{{ advisories|length }}</div>
+      <span class="badge {{ 'badge-green' if advisory_confidence == 'medium' else 'badge-orange' }}">{{ advisory_confidence|title }} confidence</span>
+    </section>
   </div>
 
-  <div style="display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,0.85fr);gap:1rem;align-items:start;margin-bottom:1rem">
-    <div class="card">
-      <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:1rem">
-        Prep Advisories
-        <span class="badge badge-orange" data-demand-count>{{ advisories|length }}</span>
+  <section class="card demand-advisory-summary">
+    <div class="card-header demand-card-title-row">
+      <span>Advisory Summary</span>
+      <span class="badge badge-blue">{{ mode_label }}</span>
+    </div>
+    <div class="card-body">
+      <div class="demand-summary-main">
+        <div>
+          <h2>
+            {% if not sales_ready %}
+              No quantified demand forecast yet
+            {% elif first_advisory %}
+              {{ first_advisory.title }}
+            {% else %}
+              Demand signals are steady
+            {% endif %}
+          </h2>
+          <span class="badge {{ 'badge-green' if advisory_confidence == 'medium' else 'badge-orange' }}">{{ advisory_confidence|title }} confidence</span>
+        </div>
+        <div class="text-sm text-muted">Generated {{ generated_at.strftime('%d %b %Y, %H:%M') }}</div>
       </div>
-      <div class="card-body" style="display:flex;flex-direction:column;gap:0.85rem" data-demand-advisory-list>
-        {% for advisory in advisories %}
-        <div class="card demand-advisory-card" style="padding:1rem;background:var(--cream-soft)" data-demand-advisory data-advisory-id="{{ advisory.id }}">
-          <div style="display:flex;justify-content:space-between;gap:0.75rem;align-items:flex-start">
-            <div>
-              <div style="font-weight:700;color:var(--brown)">{{ advisory.title }}</div>
-              <div class="text-sm text-muted">{{ advisory.summary }}</div>
-            </div>
-            <span class="badge {% if advisory.confidence == 'medium' %}badge-green{% else %}badge-orange{% endif %}">{{ advisory.confidence|title }} confidence</span>
+      <div class="demand-summary-detail-grid">
+        <div>
+          <div class="demand-detail-label">Reason</div>
+          <p>
+            {% if not sales_ready %}
+              Not enough historical sales data is available for a quantified demand forecast.
+            {% elif first_advisory %}
+              {{ first_advisory.summary }}
+            {% else %}
+              No active preparation advisory is available.
+            {% endif %}
+          </p>
+        </div>
+        <div>
+          <div class="demand-detail-label">Current signal</div>
+          <p>{{ first_advisory.summary if first_advisory else 'No weather or local-event trigger currently requires a preparation adjustment.' }}</p>
+        </div>
+        <div>
+          <div class="demand-detail-label">Recommended action</div>
+          <p>{{ first_advisory.actions[0] if first_advisory and first_advisory.actions else 'Continue normal preparation and reorder checks.' }}</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card demand-advisories-section">
+    <div class="card-header demand-card-title-row">
+      <span>Prep Advisories</span>
+      <span class="badge badge-orange" data-demand-count>{{ advisories|length }}</span>
+    </div>
+    <div class="card-body demand-advisory-list" data-demand-advisory-list>
+      {% for advisory in advisories %}
+      <article class="demand-advisory-card" data-demand-advisory data-advisory-id="{{ advisory.id }}">
+        <div class="demand-advisory-card-head">
+          <div>
+            <div class="demand-advisory-title">{{ advisory.title }}</div>
+            <div class="text-sm text-muted">{{ advisory.summary }}</div>
           </div>
-          <ul style="margin:0.75rem 0 0 1rem">
+          <span class="badge {{ 'badge-green' if advisory.confidence == 'medium' else 'badge-orange' }}">{{ advisory.confidence|title }} confidence</span>
+        </div>
+        {% if advisory.actions %}
+        <div class="demand-advisory-block">
+          <div class="demand-detail-label">Suggested preparation</div>
+          <ul>
             {% for action in advisory.actions %}
             <li>{{ action }}</li>
             {% endfor %}
           </ul>
-          {% if advisory.stock_risks %}
-          <div style="margin-top:0.75rem">
-            <div class="text-sm" style="font-weight:700;color:var(--brown)">Stock checks before prep</div>
-            <ul style="margin:0.35rem 0 0 1rem">
-              {% for risk in advisory.stock_risks %}
-              <li>{{ risk.material_name }}: {{ '{:,.2f}'.format(risk.current_stock) }} {{ risk.unit }} in stock, {{ '{:,.2f}'.format(risk.required_for_suggestion) }} {{ risk.unit }} needed for this suggestion.</li>
-              {% endfor %}
-            </ul>
-          </div>
-          {% endif %}
-          <button type="button" class="btn btn-ghost btn-sm" style="margin-top:0.75rem" data-demand-ack>Acknowledge</button>
         </div>
-        {% endfor %}
-        <div class="text-center text-muted hidden" style="padding:1.25rem" data-demand-empty>All visible advisories are acknowledged.</div>
-      </div>
+        {% endif %}
+        {% if advisory.stock_risks %}
+        <div class="demand-advisory-block demand-stock-risk">
+          <div class="demand-detail-label">Stock check</div>
+          <ul>
+            {% for risk in advisory.stock_risks %}
+            <li>{{ risk.material_name }}: {{ '{:,.2f}'.format(risk.current_stock) }} {{ risk.unit }} available / {{ '{:,.2f}'.format(risk.required_for_suggestion) }} {{ risk.unit }} required.</li>
+            {% endfor %}
+          </ul>
+          <a class="btn btn-outline btn-sm" href="{{ url_for('admin.raw_materials') }}">Review Raw Materials</a>
+        </div>
+        {% endif %}
+        <div class="demand-advisory-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-demand-ack>Acknowledge</button>
+        </div>
+      </article>
+      {% endfor %}
+      <div class="demand-empty-state hidden" data-demand-empty>All visible advisories are acknowledged.</div>
     </div>
+  </section>
 
-    <div class="card">
-      <div class="card-header">Reliability</div>
-      <div class="card-body" style="display:flex;flex-direction:column;gap:0.75rem">
-        <div>
-          <div class="text-sm text-muted">Paid sales days in 180-day window</div>
-          <div style="font-size:1.45rem;font-weight:700;color:var(--brown)">{{ history.sales_days }}</div>
+  <div class="demand-planning-grid">
+    <section class="card demand-readiness">
+      <div class="card-header">Data Readiness</div>
+      <div class="card-body">
+        <div class="demand-readiness-row">
+          <div>
+            <strong>Sales history</strong>
+            <span>{{ sales_days }} / {{ required_days }} required days</span>
+          </div>
+          <span class="badge {{ 'badge-green' if sales_ready else 'badge-orange' }}">{{ 'Ready' if sales_ready else 'Not ready' }}</span>
         </div>
-        <div>
-          <div class="text-sm text-muted">Past weather snapshot days</div>
-          <div style="font-size:1.45rem;font-weight:700;color:var(--brown)">{{ history.weather_snapshot_days }}</div>
+        <div class="demand-progress" aria-hidden="true"><span style="width: {{ '%.0f'|format(sales_progress) }}%"></span></div>
+        {% if not sales_ready %}
+        <p class="demand-readiness-note">We need at least {{ required_days }} delivered paid sales days before quantified demand recommendations can be calculated.</p>
+        {% endif %}
+        <div class="demand-readiness-row">
+          <div>
+            <strong>Weather history</strong>
+            <span>{{ history.weather_snapshot_days }} days</span>
+          </div>
+          <span class="badge {{ 'badge-green' if history.weather_history_sufficient else 'badge-brown' }}">{{ 'Available' if history.weather_history_sufficient else 'Building history' }}</span>
         </div>
-        <div>
-          <div class="text-sm text-muted">Past local event days</div>
-          <div style="font-size:1.45rem;font-weight:700;color:var(--brown)">{{ history.local_event_days }}</div>
+        <div class="demand-readiness-row">
+          <div>
+            <strong>Local event history</strong>
+            <span>{{ history.local_event_days }} days</span>
+          </div>
+          <span class="badge {{ 'badge-green' if history.local_event_days >= config.min_matching_days else 'badge-brown' }}">{{ 'Available' if history.local_event_days >= config.min_matching_days else 'Building history' }}</span>
         </div>
-        <div class="badge badge-brown">Hot day threshold: {{ config.hot_day_threshold_c }} C</div>
+        <div class="demand-source-status">
+          <div><span>Sales data</span><strong>{{ 'Available' if sales_days else 'Building history' }}</strong></div>
+          <div><span>Weather</span><strong>{{ 'Connected' if weather_connected else ('Not configured' if weather_status == 'not_configured' else 'Unavailable') }}</strong></div>
+          <div><span>Local events</span><strong>{{ 'Available' if upcoming_events or recent_events else 'None logged' }}</strong></div>
+          <div><span>Forecast mode</span><strong>{{ 'AI-assisted phrasing' if narrative.available else 'Rule-based' }}</strong></div>
+        </div>
+        <p class="demand-weather-setting">Hot-day signal: &ge;{{ config.hot_day_threshold_c }}&deg;C</p>
       </div>
-    </div>
+    </section>
+
+    <section class="card demand-weather-card">
+      <div class="card-header">Weather Forecast</div>
+      <div class="card-body">
+        {% if forecast.daily %}
+        <div class="demand-weather-grid">
+          {% for day in forecast.daily %}
+          <article class="demand-weather-day">
+            <div class="demand-weather-date">{{ 'TODAY' if loop.first else day.date }}</div>
+            <strong>{{ '{:,.1f}'.format(day.temp_max_c) if day.temp_max_c is not none else 'N/A' }}&deg;C</strong>
+            <span>{{ day.description or day.condition or 'Forecast' }}</span>
+            <small>Rain {{ '{:,.0f}'.format((day.precipitation_probability or 0) * 100) }}%</small>
+          </article>
+          {% endfor %}
+        </div>
+        <p class="demand-weather-meta">Source: {{ forecast.source or 'OpenWeatherMap forecast API' }} · {{ forecast.location_label }} · {{ weather_status|replace('_', ' ')|title }}</p>
+        {% else %}
+        <div class="demand-weather-status {{ 'is-warning' if weather_status == 'not_configured' else 'is-muted' }}">
+          <strong>Weather Forecast</strong>
+          <span>{{ 'Weather integration not configured' if weather_status == 'not_configured' else (forecast.message or 'No cached weather forecast available yet.') }}</span>
+          {% if weather_status == 'not_configured' %}
+          <p>Add OPENWEATHER_API_KEY to enable forecast-based demand planning.</p>
+          {% endif %}
+        </div>
+        {% endif %}
+        <p class="demand-triage-hint">Use Smart Triage to prioritize current pending orders.</p>
+      </div>
+    </section>
   </div>
 
-  <div id="add-local-event-form" class="card hidden" style="margin-bottom:1rem">
-    <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:1rem">
+  <section id="add-local-event-form" class="card demand-event-form hidden">
+    <div class="card-header demand-card-title-row">
       <span>Add Local Event</span>
       <button type="button" class="btn btn-ghost btn-sm" data-hide-target="#add-local-event-form">Cancel</button>
     </div>
     <div class="card-body">
-      <form method="POST" action="{{ url_for('admin.save_local_event') }}" style="display:flex;flex-direction:column;gap:0.75rem">
-        <div>
-          <label class="form-label">Event name</label>
+      <form method="POST" action="{{ url_for('admin.save_local_event') }}" class="demand-event-form-grid">
+        <label>
+          <span class="form-label">Event Name</span>
           <input class="form-control" name="name" required>
-        </div>
-        <div>
-          <label class="form-label">Date</label>
+        </label>
+        <label>
+          <span class="form-label">Date</span>
           <input class="form-control" type="date" name="event_date" required>
-        </div>
-        <div>
-          <label class="form-label">Expected impact</label>
+        </label>
+        <label>
+          <span class="form-label">Expected Impact</span>
           <select class="form-control" name="expected_impact">
             <option value="medium">Medium</option>
             <option value="high">High</option>
             <option value="low">Low</option>
           </select>
+        </label>
+        <label>
+          <span class="form-label">Notes</span>
+          <textarea class="form-control" name="notes" rows="2"></textarea>
+        </label>
+        <div class="demand-form-actions">
+          <button type="button" class="btn btn-ghost" data-hide-target="#add-local-event-form">Cancel</button>
+          <button class="btn btn-primary" type="submit">Save Event</button>
         </div>
-        <div>
-          <label class="form-label">Notes</label>
-          <textarea class="form-control" name="notes" rows="3"></textarea>
-        </div>
-        <button class="btn btn-primary" type="submit">Save Event</button>
       </form>
     </div>
-  </div>
+  </section>
 
-  <div style="margin-bottom:1rem">
-    <div class="card">
-      <div class="card-header">Weather Forecast</div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Date</th><th>Condition</th><th>High</th><th>Rain probability</th></tr></thead>
-          <tbody>
-            {% for day in forecast.daily %}
-            <tr>
-              <td>{{ day.date }}</td>
-              <td>{{ day.description or day.condition }}</td>
-              <td>{{ '{:,.1f}'.format(day.temp_max_c) if day.temp_max_c is not none else 'N/A' }} C</td>
-              <td>{{ '{:,.0f}'.format((day.precipitation_probability or 0) * 100) }}%</td>
-            </tr>
-            {% else %}
-            <tr><td colspan="4" class="text-center text-muted" style="padding:1.25rem">{{ forecast.message or 'No cached weather forecast available yet.' }}</td></tr>
-            {% endfor %}
-          </tbody>
-        </table>
+  <section class="card demand-event-section">
+    <div class="card-header">Local Events</div>
+    <div class="card-body">
+      <div class="demand-event-group">
+        <div class="demand-event-group-title">Upcoming Events</div>
+        <div class="table-wrap demand-event-table-wrap">
+          <table>
+            <thead><tr><th>Date</th><th>Event</th><th>Expected Impact</th><th>Notes</th><th>Actions</th></tr></thead>
+            <tbody>
+              {% for event in upcoming_events %}
+              {% set impact_class = 'badge-orange' if event.expected_impact == 'high' else ('badge-blue' if event.expected_impact == 'low' else 'badge-brown') %}
+              <tr>
+                <td>{{ event.event_date.strftime('%d %b %Y') }}</td>
+                <td class="demand-event-name">{{ event.name }}</td>
+                <td><span class="badge {{ impact_class }}">{{ event.expected_impact|title }}</span></td>
+                <td>{{ event.notes or '-' }}</td>
+                <td class="demand-event-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" data-toggle-target="#event-edit-{{ event.id }}">Edit</button>
+                  <form method="POST" action="{{ url_for('admin.delete_local_event', event_id=event.id) }}" data-confirm="Delete this local event?">
+                    <button type="submit" class="btn btn-outline btn-sm">Delete</button>
+                  </form>
+                </td>
+              </tr>
+              <tr id="event-edit-{{ event.id }}" class="hidden">
+                <td colspan="5">
+                  <form method="POST" action="{{ url_for('admin.save_local_event') }}" class="demand-event-edit-grid">
+                    <input type="hidden" name="event_id" value="{{ event.id }}">
+                    <input class="form-control" name="name" value="{{ event.name }}" required>
+                    <input class="form-control" type="date" name="event_date" value="{{ event.event_date.isoformat() }}" required>
+                    <select class="form-control" name="expected_impact">
+                      {% for impact in ['medium', 'high', 'low'] %}
+                      <option value="{{ impact }}" {% if impact == event.expected_impact %}selected{% endif %}>{{ impact|title }}</option>
+                      {% endfor %}
+                    </select>
+                    <input class="form-control" name="notes" value="{{ event.notes or '' }}">
+                    <button type="submit" class="btn btn-primary btn-sm">Update</button>
+                  </form>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="5"><div class="demand-empty-state">No upcoming local events logged.</div></td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
       </div>
-      <div class="card-body text-sm text-muted">
-        Source: {{ forecast.source or 'OpenWeatherMap forecast API' }} · {{ forecast.location_label }} · {{ forecast.status|replace('_', ' ')|title }}
+
+      <div class="demand-event-group">
+        <div class="demand-event-group-title">Recent Events</div>
+        <div class="table-wrap demand-event-table-wrap">
+          <table>
+            <thead><tr><th>Date</th><th>Event</th><th>Expected Impact</th><th>Notes</th><th>Actions</th></tr></thead>
+            <tbody>
+              {% for event in recent_events %}
+              {% set impact_class = 'badge-orange' if event.expected_impact == 'high' else ('badge-blue' if event.expected_impact == 'low' else 'badge-brown') %}
+              <tr>
+                <td>{{ event.event_date.strftime('%d %b %Y') }}</td>
+                <td class="demand-event-name">{{ event.name }}</td>
+                <td><span class="badge {{ impact_class }}">{{ event.expected_impact|title }}</span></td>
+                <td>{{ event.notes or '-' }}</td>
+                <td class="demand-event-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" data-toggle-target="#event-edit-{{ event.id }}">Edit</button>
+                  <form method="POST" action="{{ url_for('admin.delete_local_event', event_id=event.id) }}" data-confirm="Delete this local event?">
+                    <button type="submit" class="btn btn-outline btn-sm">Delete</button>
+                  </form>
+                </td>
+              </tr>
+              <tr id="event-edit-{{ event.id }}" class="hidden">
+                <td colspan="5">
+                  <form method="POST" action="{{ url_for('admin.save_local_event') }}" class="demand-event-edit-grid">
+                    <input type="hidden" name="event_id" value="{{ event.id }}">
+                    <input class="form-control" name="name" value="{{ event.name }}" required>
+                    <input class="form-control" type="date" name="event_date" value="{{ event.event_date.isoformat() }}" required>
+                    <select class="form-control" name="expected_impact">
+                      {% for impact in ['medium', 'high', 'low'] %}
+                      <option value="{{ impact }}" {% if impact == event.expected_impact %}selected{% endif %}>{{ impact|title }}</option>
+                      {% endfor %}
+                    </select>
+                    <input class="form-control" name="notes" value="{{ event.notes or '' }}">
+                    <button type="submit" class="btn btn-primary btn-sm">Update</button>
+                  </form>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="5"><div class="demand-empty-state">No recent local events logged.</div></td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
-  </div>
-
-  <div class="card" style="margin-top:1rem">
-    <div class="card-header">Upcoming And Recent Local Events</div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Date</th><th>Name</th><th>Impact</th><th>Notes</th><th></th></tr></thead>
-        <tbody>
-          {% for event in upcoming_events + recent_events %}
-          <tr>
-            <td>{{ event.event_date.strftime('%d %b %Y') }}</td>
-            <td style="font-weight:600">{{ event.name }}</td>
-            <td><span class="badge {% if event.expected_impact == 'high' %}badge-orange{% elif event.expected_impact == 'low' %}badge-blue{% else %}badge-brown{% endif %}">{{ event.expected_impact|title }}</span></td>
-            <td>{{ event.notes or '-' }}</td>
-            <td style="white-space:nowrap;text-align:right">
-              <button type="button" class="btn btn-ghost btn-sm" data-toggle-target="#event-edit-{{ event.id }}">Edit</button>
-              <form method="POST" action="{{ url_for('admin.delete_local_event', event_id=event.id) }}" style="display:inline" data-confirm="Delete this local event?">
-                <button type="submit" class="btn btn-outline btn-sm">Delete</button>
-              </form>
-            </td>
-          </tr>
-          <tr id="event-edit-{{ event.id }}" class="hidden">
-            <td colspan="5">
-              <form method="POST" action="{{ url_for('admin.save_local_event') }}" style="display:grid;grid-template-columns:1.3fr 150px 140px minmax(180px,1fr) auto;gap:0.5rem;align-items:end">
-                <input type="hidden" name="event_id" value="{{ event.id }}">
-                <input class="form-control" name="name" value="{{ event.name }}" required>
-                <input class="form-control" type="date" name="event_date" value="{{ event.event_date.isoformat() }}" required>
-                <select class="form-control" name="expected_impact">
-                  {% for impact in ['medium', 'high', 'low'] %}
-                  <option value="{{ impact }}" {% if impact == event.expected_impact %}selected{% endif %}>{{ impact|title }}</option>
-                  {% endfor %}
-                </select>
-                <input class="form-control" name="notes" value="{{ event.notes or '' }}">
-                <button type="submit" class="btn btn-primary btn-sm">Update</button>
-              </form>
-            </td>
-          </tr>
-          {% else %}
-          <tr><td colspan="5" class="text-center text-muted" style="padding:1.25rem">No local events logged yet.</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </div>
+  </section>
 </div>
 {% endblock %}
 

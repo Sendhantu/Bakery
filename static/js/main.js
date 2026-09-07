@@ -228,6 +228,60 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   };
 
+  const initInventoryDashboard = (root = document) => {
+    root.querySelectorAll('[data-inventory-dashboard]').forEach((dashboard) => {
+      if (dashboard.dataset.inventoryBound === 'true') return;
+      dashboard.dataset.inventoryBound = 'true';
+
+      const list = dashboard.querySelector('[data-inventory-list]');
+      const search = dashboard.querySelector('[data-inventory-search]');
+      const statusFilter = dashboard.querySelector('[data-inventory-status-filter]');
+      const stockFilter = dashboard.querySelector('[data-inventory-stock-filter]');
+      const sortSelect = dashboard.querySelector('[data-inventory-sort]');
+      const empty = dashboard.querySelector('[data-inventory-empty]');
+      if (!list) return;
+
+      const rows = () => Array.from(list.querySelectorAll('[data-inventory-item]'));
+      const numeric = (row, key) => Number(row.dataset[key] || 0);
+      const compareText = (a, b) => (a.dataset.name || '').localeCompare(b.dataset.name || '');
+
+      const apply = () => {
+        const query = (search?.value || '').trim().toLowerCase();
+        const status = statusFilter?.value || 'all';
+        const stock = stockFilter?.value || 'all';
+        const sort = sortSelect?.value || 'name-asc';
+
+        const sorted = rows().sort((a, b) => {
+          if (sort === 'stock-asc') return numeric(a, 'totalStock') - numeric(b, 'totalStock') || compareText(a, b);
+          if (sort === 'stock-desc') return numeric(b, 'totalStock') - numeric(a, 'totalStock') || compareText(a, b);
+          if (sort === 'month-desc') return numeric(b, 'monthSold') - numeric(a, 'monthSold') || compareText(a, b);
+          if (sort === 'price-asc') return numeric(a, 'price') - numeric(b, 'price') || compareText(a, b);
+          if (sort === 'price-desc') return numeric(b, 'price') - numeric(a, 'price') || compareText(a, b);
+          return compareText(a, b);
+        });
+
+        let visible = 0;
+        sorted.forEach((row) => {
+          list.insertBefore(row, empty || null);
+          const matchesSearch = !query || (row.dataset.name || '').includes(query);
+          const matchesStatus = status === 'all' || row.dataset.status === status;
+          const matchesStock = stock === 'all' || row.dataset.stock === stock;
+          const show = matchesSearch && matchesStatus && matchesStock;
+          row.classList.toggle('hidden', !show);
+          if (show) visible += 1;
+        });
+
+        if (empty) empty.classList.toggle('hidden', visible > 0);
+      };
+
+      [search, statusFilter, stockFilter, sortSelect].forEach((control) => {
+        if (!control) return;
+        control.addEventListener(control === search ? 'input' : 'change', apply);
+      });
+      apply();
+    });
+  };
+
   const initMapToggles = (root = document) => {
     root.querySelectorAll('[data-map-toggle]').forEach((button) => {
       if (button.dataset.mapToggleBound === 'true') return;
@@ -336,8 +390,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const lookupButton = posRoot.querySelector('[data-pos-lookup-add]');
     const lookupStatus = posRoot.querySelector('[data-pos-lookup-status]');
     const productGrid = posRoot.querySelector('[data-pos-product-grid]');
+    const categoryButtons = Array.from(posRoot.querySelectorAll('[data-pos-category]'));
     const gstRate = Number(posRoot.dataset.gstRate || saleForm?.dataset.gstRate || 5);
     const cart = new Map();
+    let activeCategory = 'all';
     const allTiles = () => Array.from(posRoot.querySelectorAll('[data-pos-add]'));
 
     const renderCart = () => {
@@ -369,8 +425,8 @@ document.addEventListener('DOMContentLoaded', () => {
             <span>${item.quantity}</span>
             <button type="button" data-pos-increase="${item.variantId}" aria-label="Increase quantity">+</button>
           </div>
-          <strong>${formatCurrency(item.price * item.quantity)}</strong>
-          <button type="button" class="pos-remove" data-pos-remove="${item.variantId}" aria-label="Remove item">x</button>
+          <strong class="pos-line-total">${formatCurrency(item.price * item.quantity)}</strong>
+          <button type="button" class="pos-remove" data-pos-remove="${item.variantId}" aria-label="Remove item">&times;</button>
         `;
         row.querySelector('strong').textContent = item.name;
         linesContainer.appendChild(row);
@@ -489,12 +545,25 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
 
-    searchInput?.addEventListener('input', () => {
-      const query = searchInput.value.trim().toLowerCase();
+    const applyProductFilters = () => {
+      const query = searchInput?.value.trim().toLowerCase() || '';
       productGrid?.querySelectorAll('[data-pos-product-card], [data-pos-add]').forEach((node) => {
         if (node.matches('[data-pos-add]') && node.closest('[data-pos-product-card]')) return;
         const haystack = (node.dataset.search || node.querySelector?.('[data-pos-add]')?.dataset.search || '').toLowerCase();
-        node.hidden = Boolean(query) && !haystack.includes(query);
+        const category = (node.dataset.category || node.querySelector?.('[data-pos-add]')?.dataset.category || '').toLowerCase();
+        const matchesText = !query || haystack.includes(query);
+        const matchesCategory = activeCategory === 'all' || category === activeCategory;
+        node.hidden = !(matchesText && matchesCategory);
+      });
+    };
+
+    searchInput?.addEventListener('input', applyProductFilters);
+
+    categoryButtons.forEach((button) => {
+      button.addEventListener('click', () => {
+        activeCategory = (button.dataset.posCategory || 'all').toLowerCase();
+        categoryButtons.forEach((chip) => chip.classList.toggle('is-active', chip === button));
+        applyProductFilters();
       });
     });
 
@@ -808,7 +877,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const loginUrl = widget.dataset.aiLoginUrl || '';
     const registerUrl = widget.dataset.aiRegisterUrl || '';
 
-    const storageKey = 'sweetcrumbs:shop-ai-chat:v1';
+    const storageKey = `sweetcrumbs:shop-ai-chat:v1:${widget.dataset.aiUserId || 'guest'}`;
+    const historyEndpoint = widget.dataset.aiHistoryEndpoint || '/chat/ai/history';
     const welcomeMessage = 'Hi! I can help you find cakes, pastries, breads, and other bakery products. What are you looking for today?';
     const suggestions = [
       '🎂 Show me chocolate cakes',
@@ -834,7 +904,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const loadChat = () => {
       try {
-        const raw = window.sessionStorage?.getItem(storageKey);
+        const raw = window.localStorage?.getItem(storageKey);
         if (!raw) return;
         const saved = JSON.parse(raw);
         if (Array.isArray(saved.messages)) {
@@ -870,7 +940,7 @@ document.addEventListener('DOMContentLoaded', () => {
             isSystem: bubble.classList.contains('ai-chat-bubble--system'),
           });
         });
-        window.sessionStorage?.setItem(storageKey, JSON.stringify({
+        window.localStorage?.setItem(storageKey, JSON.stringify({
           messages,
           surfacedProducts,
           lastQuery,
@@ -878,6 +948,27 @@ document.addEventListener('DOMContentLoaded', () => {
         }));
       } catch (error) {
         console.error('Unable to persist AI chat:', error);
+      }
+    };
+
+    const loadServerHistory = async () => {
+      if (!authenticated || !historyEndpoint) return;
+      try {
+        const response = await fetch(historyEndpoint, {
+          credentials: 'same-origin',
+          headers: {Accept: 'application/json'},
+        });
+        if (!response.ok) return;
+        const result = await response.json();
+        if (!result.ok || !Array.isArray(result.history) || !result.history.length) return;
+        log.innerHTML = '';
+        result.history.forEach((message) => {
+          appendBubble(message.role, message.content, {persist: false});
+        });
+        chatLoaded = true;
+        saveChat();
+      } catch (error) {
+        console.error('Unable to restore AI history:', error);
       }
     };
 
@@ -1579,7 +1670,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const confirmed = window.confirm('Clear this AI chat? This will start a fresh conversation.');
       if (!confirmed) return;
       try {
-        window.sessionStorage?.removeItem(storageKey);
+        window.localStorage?.removeItem(storageKey);
       } catch (error) {
         console.error(error);
       }
@@ -1620,6 +1711,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     loadChat();
+    loadServerHistory();
     if (open) {
       setPanelOpen(true);
     }
@@ -1630,6 +1722,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initImageFallbacks(root);
     initConfirmDialogs(root);
     initToggleTargets(root);
+    initInventoryDashboard(root);
     initMapToggles(root);
     initCancelTimers(root);
     initPos(root);
@@ -1637,6 +1730,58 @@ document.addEventListener('DOMContentLoaded', () => {
     initPurchaseOrderFormControls(root);
     initAiChatAssistant(root);
     initShopAiWidget(root);
+    root.querySelectorAll?.('[data-triage-tools]').forEach((tools) => {
+      if (tools.dataset.bound === 'true') return;
+      tools.dataset.bound = 'true';
+      const live = tools.closest('#admin-triage-live') || document;
+      const search = tools.querySelector('[data-triage-search]');
+      const filters = tools.querySelectorAll('[data-triage-filter]');
+      const items = live.querySelectorAll('[data-triage-item]');
+      let selected = 'all';
+      const apply = () => {
+        const query = (search?.value || '').trim().toLowerCase();
+        items.forEach((item) => {
+          const status = item.dataset.triageStatus || '';
+          const text = (item.dataset.triageSearchText || '').toLowerCase();
+          const filterMatch = selected === 'all' || selected === status;
+          item.hidden = !(filterMatch && (!query || text.includes(query)));
+        });
+      };
+      filters.forEach((filter) => filter.addEventListener('click', () => {
+        selected = filter.dataset.triageFilter || 'all';
+        filters.forEach((item) => item.classList.toggle('is-active', item === filter));
+        apply();
+      }));
+      search?.addEventListener('input', apply);
+    });
+    root.querySelectorAll?.('[data-order-management-tabs]').forEach((panel) => {
+      if (panel.dataset.tabsBound === 'true') return;
+      panel.dataset.tabsBound = 'true';
+      const tabs = panel.querySelectorAll('[data-order-tab]');
+      const sections = panel.querySelectorAll('[data-order-panel]');
+      tabs.forEach((tab) => tab.addEventListener('click', () => {
+        const target = tab.dataset.orderTab;
+        tabs.forEach((item) => {
+          const active = item === tab;
+          item.classList.toggle('is-active', active);
+          item.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        sections.forEach((section) => {
+          const active = section.dataset.orderPanel === target;
+          section.classList.toggle('is-active', active);
+          section.hidden = !active;
+          if (active) section.setAttribute('aria-live', 'polite');
+        });
+      }));
+      document.querySelectorAll('[data-order-quick-action]').forEach((button) => {
+        if (button.dataset.quickActionBound === 'true') return;
+        button.dataset.quickActionBound = 'true';
+        button.addEventListener('click', () => {
+          panel.querySelector(`[data-order-tab="${button.dataset.orderQuickAction}"]`)?.click();
+          panel.scrollIntoView({behavior: 'smooth', block: 'start'});
+        });
+      });
+    });
     if (root === document) {
       initPaymentOptions();
     }
@@ -1705,13 +1850,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
-  const hasActiveEditor = () => {
+  const hasActiveEditor = (root = document) => {
     const activeElement = document.activeElement;
     if (!activeElement) return false;
+    if (root && root !== document && !root.contains(activeElement)) return false;
     return ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName) || activeElement.isContentEditable;
   };
 
   window.addEventListener('load', restoreAdminScrollState, { once: true });
+  window.SweetCrumbsInit = initializeUiBindings;
+  window.SweetCrumbsHasActiveEditor = hasActiveEditor;
   initializeUiBindings(document);
   syncAuthStateAcrossTabs();
 
@@ -1790,8 +1938,63 @@ document.addEventListener('DOMContentLoaded', () => {
   // ─── Admin Sidebar Toggle ────────────────────────
   const adminToggle = document.querySelector('.admin-menu-toggle');
   const adminSidebar = document.querySelector('.admin-sidebar');
+  const adminOverlay = document.querySelector('[data-admin-sidebar-overlay]');
+  const setAdminSidebarState = (open) => {
+    adminSidebar?.classList.toggle('open', open);
+    document.body.classList.toggle('admin-sidebar-open', open);
+    updateAdminSidebarLabels();
+  };
+  const updateAdminSidebarLabels = () => {
+    const collapsed = window.matchMedia('(min-width: 769px)').matches
+      && adminSidebar?.classList.contains('open');
+    adminSidebar?.querySelectorAll('.admin-nav a').forEach((link) => {
+      if (collapsed) {
+        link.title = link.textContent.replace(/\s+/g, ' ').trim();
+      } else {
+        link.removeAttribute('title');
+      }
+    });
+  };
   adminToggle?.addEventListener('click', () => {
-    adminSidebar?.classList.toggle('open');
+    setAdminSidebarState(!adminSidebar?.classList.contains('open'));
+  });
+  adminOverlay?.addEventListener('click', () => setAdminSidebarState(false));
+  updateAdminSidebarLabels();
+  adminSidebar?.querySelectorAll('a').forEach((link) => {
+    link.addEventListener('click', () => setAdminSidebarState(false));
+  });
+
+  document.querySelectorAll('[data-order-checklist]').forEach((checklist) => {
+    const orderId = document.querySelector('[data-current-order-id]')?.dataset.currentOrderId;
+    const storageKey = orderId ? `sweetcrumbs:order-checklist:${orderId}` : null;
+    const boxes = [...checklist.querySelectorAll('input[type="checkbox"]')];
+    if (storageKey) {
+      const updateChecklistProgress = () => {
+        const completed = boxes.filter((box) => box.checked).length;
+        checklist.querySelector('[data-checklist-count]')?.replaceChildren(
+          document.createTextNode(`${completed} / ${boxes.length} Completed`)
+        );
+        const progress = checklist.querySelector('[data-checklist-progress]');
+        if (progress) progress.style.width = `${boxes.length ? (completed / boxes.length) * 100 : 0}%`;
+      };
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
+        boxes.forEach((box, index) => { box.checked = saved[index] === true || box.checked; });
+      } catch (error) {
+        console.error('Unable to restore order checklist.', error);
+      }
+      boxes.forEach((box) => {
+        box.addEventListener('change', () => {
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(boxes.map((item) => item.checked)));
+          } catch (error) {
+            console.error('Unable to save order checklist.', error);
+          }
+          updateChecklistProgress();
+        });
+      });
+      updateChecklistProgress();
+    }
   });
 
   const adminScriptCache = new Set();
@@ -3033,6 +3236,114 @@ document.addEventListener('DOMContentLoaded', () => {
     document.querySelector('#business-billing-fields')?.classList.toggle('hidden', !event.target.checked);
   });
 
+  const positionSegmentedIndicator = (control) => {
+    const active = control?.querySelector('.segmented-option[aria-selected="true"]');
+    const indicator = control?.querySelector('[data-segmented-indicator]');
+    if (!active || !indicator) return;
+    indicator.style.width = `${active.offsetWidth}px`;
+    indicator.style.transform = `translateX(${active.offsetLeft}px)`;
+  };
+
+  const segmentedValueFor = (tab) => tab?.dataset.segmentTab || tab?.dataset.orderViewTab || '';
+
+  const segmentedScopeFor = (control) => (
+    control.closest('[data-segmented-scope]')
+    || control.closest('.order-ops-dashboard')
+    || control.parentElement
+    || document
+  );
+
+  const setSegmentedValue = (control, value, {updateUrl = true} = {}) => {
+    const tabs = Array.from(control?.querySelectorAll('[data-segment-tab], [data-order-view-tab]') || []);
+    const activeValue = tabs.some((tab) => segmentedValueFor(tab) === value)
+      ? value
+      : segmentedValueFor(tabs[0]);
+    if (!activeValue) return;
+
+    const scope = segmentedScopeFor(control);
+    if (scope.classList?.contains('order-ops-dashboard')) {
+      scope.dataset.activeView = activeValue;
+    }
+    tabs.forEach((tab) => {
+      const isActive = segmentedValueFor(tab) === activeValue;
+      tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      tab.tabIndex = isActive ? 0 : -1;
+    });
+    scope.querySelectorAll?.('[data-segment-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.segmentPanel !== activeValue;
+      panel.setAttribute('aria-hidden', panel.hidden ? 'true' : 'false');
+    });
+    scope.querySelectorAll?.('[data-order-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.orderPanel !== activeValue;
+    });
+    scope.querySelectorAll?.('[data-order-view-input]').forEach((input) => {
+      input.value = activeValue;
+    });
+    positionSegmentedIndicator(control);
+
+    if (!updateUrl) return;
+    if (control.dataset.segmentedState === 'hash') {
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}#${activeValue}`);
+    } else if (scope.classList?.contains('order-ops-dashboard')) {
+      const url = new URL(window.location.href);
+      url.searchParams.set('view', activeValue);
+      window.history.replaceState({}, '', url);
+    }
+  };
+
+  const initSegmentedControls = (root = document) => {
+    root.querySelectorAll?.('[data-segmented-control]').forEach((control) => {
+      if (control.dataset.segmentedReady === 'true') {
+        positionSegmentedIndicator(control);
+        return;
+      }
+      control.dataset.segmentedReady = 'true';
+      const dashboard = control.closest('.order-ops-dashboard');
+      const options = Array.from(control.querySelectorAll('[data-segment-tab], [data-order-view-tab]'));
+      const hashValue = control.dataset.segmentedState === 'hash' ? window.location.hash.replace('#', '') : '';
+      const initial = hashValue || dashboard?.dataset.activeView || new URL(window.location.href).searchParams.get('view') || segmentedValueFor(options[0]);
+      options.forEach((option, index) => {
+        option.addEventListener('click', () => {
+          setSegmentedValue(control, segmentedValueFor(option));
+        });
+        option.addEventListener('keydown', (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          let nextIndex = index;
+          if (event.key === 'ArrowRight') nextIndex = (index + 1) % options.length;
+          if (event.key === 'ArrowLeft') nextIndex = (index - 1 + options.length) % options.length;
+          if (event.key === 'Home') nextIndex = 0;
+          if (event.key === 'End') nextIndex = options.length - 1;
+          options[nextIndex]?.focus();
+          setSegmentedValue(control, segmentedValueFor(options[nextIndex]));
+        });
+      });
+      setSegmentedValue(control, initial, {updateUrl: false});
+      window.requestAnimationFrame(() => positionSegmentedIndicator(control));
+    });
+  };
+
+  initSegmentedControls();
+  window.addEventListener('resize', () => {
+    document.querySelectorAll('[data-segmented-control]').forEach(positionSegmentedIndicator);
+  });
+  document.addEventListener('sweetcrumbs:live-sync', () => {
+    document.querySelectorAll('.order-ops-dashboard').forEach((dashboard) => {
+      dashboard.querySelectorAll('[data-segmented-control]').forEach((control) => {
+        setSegmentedValue(control, dashboard.dataset.activeView || 'live', {updateUrl: false});
+      });
+    });
+  });
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('[data-segment-link]');
+    if (!link) return;
+    const value = link.dataset.segmentLink;
+    const control = document.querySelector(`[data-segment-tab="${value}"]`)?.closest('[data-segmented-control]');
+    if (!control) return;
+    event.preventDefault();
+    setSegmentedValue(control, value);
+  });
+
   // ─── Auto dismiss alerts ─────────────────────────
   setTimeout(() => {
     document.querySelectorAll('.alert-auto').forEach(a => {
@@ -3132,6 +3443,88 @@ document.addEventListener('DOMContentLoaded', () => {
     return link;
   };
 
+  const appendHiddenInput = (form, name, value) => {
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = name;
+    input.value = value;
+    form.appendChild(input);
+  };
+
+  const renderSupportMessageContent = (bubble, payload) => {
+    const metadata = payload?.metadata || {};
+    const products = Array.isArray(metadata.products) ? metadata.products : [];
+    if (payload?.message_type !== 'product_recommendations' || !products.length) {
+      bubble.appendChild(document.createTextNode(payload?.content || ''));
+      return;
+    }
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'support-product-message';
+    wrapper.appendChild(makeTextElement('div', payload.content || 'Menu suggestions from SweetCrumbs.', 'support-product-copy'));
+
+    if (metadata.order?.order_number) {
+      wrapper.appendChild(makeTextElement(
+        'div',
+        `Order ${metadata.order.order_number} · ${metadata.order.status || 'Recent'}`,
+        'support-order-chip',
+      ));
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'support-product-grid';
+    const isCustomer = document.body?.dataset?.userRole === 'customer';
+
+    products.forEach((product) => {
+      const card = document.createElement('article');
+      card.className = 'support-product-card';
+
+      const image = document.createElement('img');
+      image.src = product.image || '';
+      image.alt = product.name || 'Menu item';
+      image.loading = 'lazy';
+      card.appendChild(image);
+
+      const details = document.createElement('div');
+      details.appendChild(makeTextElement('strong', product.name || 'Menu item'));
+      details.appendChild(makeTextElement(
+        'span',
+        `${product.variant || 'Default'} · ₹${product.price || '0.00'}`,
+      ));
+      card.appendChild(details);
+
+      if (isCustomer) {
+        const actions = document.createElement('div');
+        actions.className = 'support-product-actions';
+        actions.appendChild(makeLink(product.detail_url || '#', 'View', 'btn btn-outline btn-sm'));
+
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = product.cart_url || '/cart/add';
+        appendHiddenInput(form, 'product_id', product.product_id || '');
+        appendHiddenInput(form, 'variant_id', product.variant_id || '');
+        appendHiddenInput(form, 'quantity', '1');
+        const button = document.createElement('button');
+        button.type = 'submit';
+        button.className = 'btn btn-primary btn-sm';
+        button.textContent = 'Add';
+        form.appendChild(button);
+        actions.appendChild(form);
+        card.appendChild(actions);
+      } else {
+        const preview = makeLink(product.detail_url || '#', 'Preview', 'btn btn-outline btn-sm');
+        preview.target = '_blank';
+        preview.rel = 'noopener';
+        card.appendChild(preview);
+      }
+
+      grid.appendChild(card);
+    });
+
+    wrapper.appendChild(grid);
+    bubble.appendChild(wrapper);
+  };
+
   const appendSupportMessage = (payload) => {
     if (!payload?.customer_id || !payload?.message_id) return;
     document.querySelectorAll('[data-support-message-list]').forEach((list) => {
@@ -3149,7 +3542,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!isSent) {
         bubble.appendChild(makeTextElement('div', payload.sender_name || 'Support', 'support-message-author'));
       }
-      bubble.appendChild(document.createTextNode(payload.content || ''));
+      renderSupportMessageContent(bubble, payload);
       const sentAt = payload.sent_at ? new Date(payload.sent_at) : new Date();
       bubble.appendChild(makeTextElement(
         'div',
@@ -3356,64 +3749,31 @@ document.addEventListener('DOMContentLoaded', () => {
       liveRefreshTimer = null;
     }
 
-    refreshLiveSections = async () => {};
+    refreshLiveSections = async ({respectEditors = false} = {}) => {
+      if (respectEditors && hasActiveEditor()) return;
+      if (window.AdminLive) return window.AdminLive.syncAll('legacy-call');
+    };
+    window.AdminLive?.stopAll?.();
     const liveRefreshTarget = document.querySelector('[data-live-refresh]');
     if (!liveRefreshTarget) return;
 
     const intervalMs = Number(liveRefreshTarget.dataset.liveRefresh || 15000);
     const liveRefreshSource = liveRefreshTarget.dataset.liveRefreshSource || '';
-    let isReloading = false;
-    let isFetching = false;
 
-    if (liveRefreshSource) {
-      refreshLiveSections = async ({respectEditors = false} = {}) => {
-        if (document.hidden || isFetching || (respectEditors && hasActiveEditor())) return;
-        isFetching = true;
+    if (!liveRefreshSource || !window.AdminLive) return;
+    const module = window.AdminLive.register({
+      module: liveRefreshTarget.dataset.liveModule,
+      endpoint: liveRefreshSource,
+      interval: intervalMs,
+      root: liveRefreshTarget,
+      respectEditors: liveRefreshTarget.dataset.liveRespectEditors !== 'false',
+    });
 
-        try {
-          const response = await fetch(liveRefreshSource, {
-            headers: {
-              'Accept': 'application/json',
-              'X-Requested-With': 'XMLHttpRequest',
-            },
-            cache: 'no-store',
-          });
-          if (!response.ok) throw new Error(`Live refresh failed with status ${response.status}`);
-
-          const data = await response.json();
-          const fragments = data.fragments || {};
-          Object.entries(fragments).forEach(([selector, html]) => {
-            const element = document.querySelector(selector);
-            if (!element || typeof html !== 'string') return;
-            element.outerHTML = html;
-          });
-          initializeUiBindings(document);
-        } catch (error) {
-          console.error('Unable to refresh live sections.', error);
-        } finally {
-          isFetching = false;
-        }
-      };
-
-      liveRefreshTimer = window.setInterval(async () => {
-        refreshLiveSections({respectEditors: true});
-      }, intervalMs);
-      return;
-    }
-
-    liveRefreshTimer = window.setInterval(() => {
-      if (document.hidden || hasActiveEditor() || isReloading) return;
-      isReloading = true;
-      saveAdminScrollState();
-
-      if (isAdminPage) {
-        loadAdminPage(window.location.href, { push: false, focusMain: false })
-          .finally(() => { isReloading = false; });
-        return;
-      }
-
-      window.location.reload();
-    }, intervalMs);
+    refreshLiveSections = async ({respectEditors = false} = {}) => {
+      if (respectEditors && hasActiveEditor()) return;
+      if (module) return window.AdminLive.sync(module, 'legacy-call');
+      return window.AdminLive.syncAll('legacy-call');
+    };
   };
   setupLiveRefresh();
 
@@ -3436,10 +3796,7 @@ document.addEventListener('DOMContentLoaded', () => {
     socket.on('new_order', (payload) => {
       if (portal === 'admin') {
         prependAdminOrder(payload);
-        if (document.querySelector('[data-socket-room="kds"]')) {
-          window.location.reload();
-          return;
-        }
+        window.AdminLive?.notify('new_order', payload);
         refreshLiveSections({respectEditors: true});
       }
     });
@@ -3447,28 +3804,33 @@ document.addEventListener('DOMContentLoaded', () => {
     socket.on('delivery_assignment', (payload) => {
       if (portal === 'delivery') {
         prependDeliveryAssignment(payload);
+        window.AdminLive?.notify('delivery_assignment', payload);
+        refreshLiveSections({respectEditors: true});
       }
     });
 
     socket.on('order_status_updated', (payload) => {
       updateVisibleOrderStatus(payload?.order_id, payload?.new_status || payload?.status);
-      if (document.querySelector('[data-socket-room="kds"]')) {
-        window.location.reload();
-        return;
-      }
+      window.AdminLive?.notify('order_status_updated', payload);
       refreshLiveSections({respectEditors: true});
     });
 
-    socket.on('stock_updated', updateStockIndicators);
-    socket.on('support_message', appendSupportMessage);
-    socket.on('kds_refresh', () => {
-      if (document.querySelector('[data-socket-room="kds"]')) window.location.reload();
+    socket.on('stock_updated', (payload) => {
+      updateStockIndicators(payload);
+      window.AdminLive?.notify('stock_updated', payload);
+      refreshLiveSections({respectEditors: true});
     });
-    socket.on('order_updated', () => {
-      if (document.querySelector('[data-socket-room="kds"]')) {
-        window.location.reload();
-        return;
-      }
+    socket.on('support_message', (payload) => {
+      appendSupportMessage(payload);
+      window.AdminLive?.notify('support_message', payload);
+      refreshLiveSections({respectEditors: true});
+    });
+    socket.on('kds_refresh', () => {
+      window.AdminLive?.notify('kds_refresh', {});
+      refreshLiveSections({respectEditors: true});
+    });
+    socket.on('order_updated', (payload) => {
+      window.AdminLive?.notify('order_updated', payload);
       refreshLiveSections({respectEditors: true});
     });
   };

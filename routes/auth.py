@@ -317,6 +317,10 @@ def force_password_change():
             label=f"{current_user.role.replace('_', ' ').title()} Account ({current_user.name})",
             source="forced_password_change",
         )
+        get_container().auth_service.record_password_changed(
+            current_user,
+            source="forced_password_change",
+        )
         db.session.commit()
         flash("Password updated. You can now continue.", "success")
         return redirect(role_home(current_user))
@@ -488,6 +492,8 @@ def forgot_password():
                 html,
                 text_body=reset_link,
             )
+            get_container().auth_service.record_password_reset_requested(user)
+            db.session.commit()
             if (
                 current_app.debug or current_app.testing
             ) and not current_app.config.get("MAIL_ENABLED"):
@@ -548,6 +554,10 @@ def reset_password(token):
             label=f"Customer Account ({user.name})",
             source="password_reset",
         )
+        get_container().auth_service.record_password_changed(
+            user,
+            source="password_reset",
+        )
         db.session.commit()
         flash("Your password has been updated. Please sign in.", "success")
         return redirect(url_for("auth.login"))
@@ -583,6 +593,11 @@ def profile():
                 label=f"{current_user.role.title()} Account ({current_user.name})",
                 source="profile_update",
             )
+            get_container().auth_service.record_password_changed(
+                current_user,
+                source="profile_update",
+            )
+            _establish_user_session(current_user)
         db.session.commit()
         flash("Profile updated!", "success")
     history = (

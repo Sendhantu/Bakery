@@ -12,13 +12,29 @@
   <input class="form-control" type="search" name="q" value="{{ search or '' }}" placeholder="Search products">
   <button type="submit" class="btn btn-outline btn-sm">Search</button>
 </form>
+<form method="POST" action="{{ url_for('admin.bulk_product_action') }}" id="bulk-product-form">
+  <div class="admin-toolbar" style="display:flex;align-items:center;gap:.75rem;margin:1rem 0">
+    <label style="display:flex;align-items:center;gap:.4rem">
+      <input type="checkbox" id="select-all-products" aria-label="Select all products">
+      Select all
+    </label>
+    <button type="submit" name="action" value="pause" class="btn btn-outline btn-sm">
+      Pause selected
+    </button>
+    <button type="submit" name="action" value="delete" class="btn btn-danger btn-sm"
+            data-confirm="Delete selected paused products? Active products and products with linked history will be kept.">
+      Delete selected
+    </button>
+  </div>
+</form>
 <div class="card">
   <div class="table-wrap">
     <table class="admin-product-table">
-      <thead><tr><th>Product</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th>Preorder</th><th>Featured</th><th>Actions</th></tr></thead>
+      <thead><tr><th><span class="sr-only">Select</span></th><th>Product</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th>Preorder</th><th>Featured</th><th>Actions</th></tr></thead>
       <tbody>
         {% for p in products %}
         <tr>
+          <td><input type="checkbox" name="product_ids" value="{{ p.id }}" form="bulk-product-form" class="product-select" aria-label="Select {{ p.name }}"></td>
           <td>
             <div class="product-table-item">
               <img src="{{ p.image_src }}" class="product-table-img" data-fallback-src="{{ p.fallback_image_src }}" alt="{{ p.name }}" style="--product-image-fit: {{ p.image_object_fit }}; --product-image-position: {{ p.image_object_position }};">
@@ -69,11 +85,18 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--text-muted)">No products found for this search.</td></tr>
+        <tr><td colspan="9" style="text-align:center;padding:2rem;color:var(--text-muted)">No products found for this search.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 </div>
+<script>
+  document.getElementById('select-all-products')?.addEventListener('change', function () {
+    document.querySelectorAll('.product-select').forEach((checkbox) => {
+      checkbox.checked = this.checked;
+    });
+  });
+</script>
 {% include 'includes/pagination.html' %}
 {% endblock %}

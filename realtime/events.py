@@ -161,6 +161,8 @@ def emit_support_message(message, customer_id):
         "sender_name": message.sender.name if message.sender else "Support",
         "sender_role": message.sender.role if message.sender else "",
         "content": message.content,
+        "message_type": getattr(message, "message_type", "text"),
+        "metadata": getattr(message, "metadata_payload", {}),
         "sent_at": _isoformat(message.sent_at),
         "thread_url": f"/admin/chat/{customer_id}",
     }

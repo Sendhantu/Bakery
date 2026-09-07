@@ -147,6 +147,22 @@ class GiftCardService:
                 created_by=actor_id,
             )
         )
+        try:
+            from bootstrap import get_container
+            from services.security_event_catalog import GIFT_CARD_MANUAL_ADJUSTMENT
+
+            get_container().security_service.record_event(
+                GIFT_CARD_MANUAL_ADJUSTMENT,
+                severity="warning",
+                actor_id=actor_id,
+                entity_type="GiftCard",
+                entity_id=card.id,
+                outcome="adjusted",
+                reason=reason.strip(),
+                details={"amount_change": str(change)},
+            )
+        except Exception:
+            pass
         return card
 
     def cancel(self, card, *, reason, actor_id=None):

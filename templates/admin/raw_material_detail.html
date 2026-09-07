@@ -1,7 +1,7 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}{{ material.name }} - Raw Material - Admin{% endblock %}
 {% block content %}
-<div class="flex justify-between items-center mb-4 gap-2 flex-wrap">
+<div class="raw-material-detail-header">
   <div>
     <a href="{{ url_for('admin.raw_materials') }}" class="btn btn-ghost btn-sm" style="margin-bottom:0.5rem">← Raw Materials</a>
     <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown);margin:0">{{ material.name }}</h1>
@@ -22,20 +22,23 @@
       {% endif %}
       {% if not material.is_active %}<span class="badge badge-brown">Paused</span>{% endif %}
     </div>
+    <p class="raw-material-availability-line">Available: <strong>{{ usable_quantity }} {{ material.unit }}</strong></p>
   </div>
 </div>
 
-<nav class="raw-material-section-nav" aria-label="Raw material sections">
-  <a href="#summary">Summary</a>
-  <a href="#details">Details</a>
-  <a href="#batches">Batches</a>
-  <a href="#purchases">Purchases</a>
-  <a href="#movements">Stock Movements</a>
-  <a href="#documents">Documents</a>
-  {% if can_admin_manager %}<a href="#management">Management</a>{% endif %}
+<nav class="segmented-control raw-material-segmented" data-segmented-control data-segmented-state="hash" role="tablist" aria-label="Raw material sections">
+  <span class="segmented-indicator" data-segmented-indicator aria-hidden="true"></span>
+  <button type="button" class="segmented-option" id="raw-tab-summary" role="tab" aria-controls="summary" data-segment-tab="summary" aria-selected="true">Summary</button>
+  <button type="button" class="segmented-option" id="raw-tab-details" role="tab" aria-controls="details" data-segment-tab="details">Details</button>
+  <button type="button" class="segmented-option" id="raw-tab-batches" role="tab" aria-controls="batches" data-segment-tab="batches">Batches</button>
+  <button type="button" class="segmented-option" id="raw-tab-purchases" role="tab" aria-controls="purchases" data-segment-tab="purchases">Purchases</button>
+  <button type="button" class="segmented-option" id="raw-tab-movements" role="tab" aria-controls="movements" data-segment-tab="movements">Stock Updates</button>
+  <button type="button" class="segmented-option" id="raw-tab-documents" role="tab" aria-controls="documents" data-segment-tab="documents">Documents</button>
+  <button type="button" class="segmented-option" id="raw-tab-vendor" role="tab" aria-controls="vendor" data-segment-tab="vendor">Vendor Details</button>
+  {% if can_admin_manager %}<button type="button" class="segmented-option" id="raw-tab-management" role="tab" aria-controls="management" data-segment-tab="management">Management</button>{% endif %}
 </nav>
 
-<section id="summary" class="raw-material-detail-section">
+<section id="summary" class="raw-material-detail-section" role="tabpanel" aria-labelledby="raw-tab-summary" data-segment-panel="summary">
   <div class="stat-grid" style="margin-bottom:1.5rem">
     <div class="stat-card brown"><div class="stat-value">{{ material.stock }}</div><div class="stat-label">Current Stock ({{ material.unit }})</div></div>
     <div class="stat-card brown"><div class="stat-value">{{ usable_quantity }}</div><div class="stat-label">Available ({{ material.unit }})</div></div>
@@ -47,9 +50,45 @@
       <div class="stat-label">{% if expiry_summary and expiry_summary.status == 'expired' %}Expired{% elif expiry_summary and expiry_summary.status == 'expiring_soon' %}Expiring Soon{% elif expiry_summary and expiry_summary.status == 'ok' %}Next Expiry{% else %}Expiry Not Tracked{% endif %}</div>
     </div>
   </div>
+  <div class="raw-material-summary-strip">
+    <article class="raw-material-latest-movement">
+      <span class="portal-auth-kicker">Latest Stock Update</span>
+      {% if movements %}
+      {% set latest_movement = movements[0] %}
+      <strong class="{% if latest_movement.change_amount > 0 %}raw-material-qty-in{% elif latest_movement.change_amount < 0 %}raw-material-qty-out{% endif %}">
+        {% if latest_movement.change_amount > 0 %}+{% endif %}{{ latest_movement.change_amount }} {{ material.unit }}
+      </strong>
+      <p>{{ movement_reason_labels.get(latest_movement.reason, latest_movement.reason)|title }} · {{ latest_movement.created_at.strftime('%d %b %Y, %I:%M %p') }}</p>
+      <small>Performed by {{ latest_movement.actor.name if latest_movement.actor else 'System' }}</small>
+      {% else %}
+      <strong>No stock updates recorded yet.</strong>
+      {% endif %}
+    </article>
+    <article class="raw-material-latest-movement">
+      <span class="portal-auth-kicker">Reorder Status</span>
+      {% if material.reorder_required %}
+      <strong class="raw-material-qty-out">Reorder recommended</strong>
+      {% else %}
+      <strong class="raw-material-qty-in">Stock level healthy</strong>
+      {% endif %}
+      <p>Current {{ material.stock }} {{ material.unit }} · Available {{ usable_quantity }} {{ material.unit }} · Reorder {{ material.reorder_level or 0 }} {{ material.unit }}</p>
+    </article>
+    <article class="raw-material-latest-movement">
+      <span class="portal-auth-kicker">Primary Vendor</span>
+      {% if material.preferred_supplier %}
+      <strong>{{ material.preferred_supplier.name }}</strong>
+      <p>{% if last_purchase %}Last purchase: {{ last_purchase.quantity }} {{ material.unit }} @ ₹{{ last_purchase.unit_cost }}{% else %}No purchase recorded yet{% endif %}</p>
+      {% elif material.supplier %}
+      <strong>{{ material.supplier }}</strong>
+      <p>Free-text supplier</p>
+      {% else %}
+      <strong>No vendor linked</strong>
+      {% endif %}
+    </article>
+  </div>
 </section>
 
-<section id="details" class="card raw-material-detail-section" style="margin-bottom:1.5rem">
+<section id="details" class="card raw-material-detail-section" role="tabpanel" aria-labelledby="raw-tab-details" data-segment-panel="details" hidden>
   <div class="card-header">Raw Material Details</div>
   <div class="card-body">
     <dl class="raw-material-detail-grid">
@@ -74,7 +113,7 @@
   </div>
 </section>
 
-<section id="batches" class="card raw-material-detail-section" style="margin-bottom:1.5rem">
+<section id="batches" class="card raw-material-detail-section" role="tabpanel" aria-labelledby="raw-tab-batches" data-segment-panel="batches" hidden>
   <div class="card-header">Batch &amp; Expiry Tracking</div>
   <div class="table-wrap">
     <table class="table raw-material-history-table">
@@ -129,14 +168,14 @@
           {% endif %}
         </tr>
         {% else %}
-        <tr><td colspan="{% if can_admin_manager %}11{% else %}10{% endif %}" class="text-center text-muted">No batches tracked yet. Batches are created when a purchase order is received.</td></tr>
+        <tr><td colspan="{% if can_admin_manager %}11{% else %}10{% endif %}" class="text-center text-muted">No batches recorded.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 </section>
 
-<section id="purchases" class="card raw-material-detail-section" style="margin-bottom:1.5rem">
+<section id="purchases" class="card raw-material-detail-section" role="tabpanel" aria-labelledby="raw-tab-purchases" data-segment-panel="purchases" hidden>
   <div class="card-header">Purchase History</div>
   <div class="table-wrap">
     <table class="table raw-material-history-table">
@@ -168,15 +207,27 @@
           <td class="status"><span class="badge {% if po.status == 'received' %}badge-green{% elif po.status == 'cancelled' %}badge-red{% else %}badge-orange{% endif %}">{{ po.status|title }}</span></td>
         </tr>
         {% else %}
-        <tr><td colspan="9" class="text-center text-muted">No purchases recorded yet.</td></tr>
+        <tr><td colspan="9" class="text-center text-muted">No purchases recorded.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 </section>
 
-<section id="movements" class="card raw-material-detail-section" style="margin-bottom:1.5rem">
-  <div class="card-header">Stock Movement History</div>
+<section id="movements" class="card raw-material-detail-section" role="tabpanel" aria-labelledby="raw-tab-movements" data-segment-panel="movements" hidden>
+  <div class="card-header">Recent Stock Updates</div>
+  <div class="raw-material-movement-summary">
+    {% if movements %}
+    {% set latest_movement = movements[0] %}
+    <span class="portal-auth-kicker">Latest Stock Update</span>
+    <strong class="{% if latest_movement.change_amount > 0 %}raw-material-qty-in{% elif latest_movement.change_amount < 0 %}raw-material-qty-out{% endif %}">
+      {% if latest_movement.change_amount > 0 %}+{% endif %}{{ latest_movement.change_amount }} {{ material.unit }}
+    </strong>
+    <span>{{ movement_reason_labels.get(latest_movement.reason, latest_movement.reason)|title }} · {{ latest_movement.created_at.strftime('%d %b %Y, %I:%M %p') }} · Performed by {{ latest_movement.actor.name if latest_movement.actor else 'System' }}</span>
+    {% else %}
+    <strong>No stock updates recorded yet.</strong>
+    {% endif %}
+  </div>
   <div class="table-wrap">
     <table class="table raw-material-history-table">
       <thead>
@@ -209,14 +260,14 @@
           <td>{{ movement.actor.name if movement.actor else 'System' }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="8" class="text-center text-muted">No stock movements recorded.</td></tr>
+        <tr><td colspan="8" class="text-center text-muted">No stock updates recorded yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 </section>
 
-<section id="documents" class="card raw-material-detail-section" style="margin-bottom:1.5rem">
+<section id="documents" class="card raw-material-detail-section" role="tabpanel" aria-labelledby="raw-tab-documents" data-segment-panel="documents" hidden>
   <div class="card-header">
     Documents &amp; Attachments
     {% if can_admin_manager %}
@@ -274,8 +325,95 @@
   </div>
 </section>
 
+<section id="vendor" class="card raw-material-detail-section" role="tabpanel" aria-labelledby="raw-tab-vendor" data-segment-panel="vendor" hidden>
+  <div class="card-header">Vendor Details</div>
+  <div class="card-body raw-material-vendor-section">
+    {% if material.preferred_supplier %}
+    {% set vendor = material.preferred_supplier %}
+    <article class="raw-material-vendor-card">
+      <div class="raw-material-vendor-card-head">
+        <div>
+          <span class="portal-auth-kicker">Primary Vendor</span>
+          <h2>{{ vendor.name }}</h2>
+        </div>
+        <span class="badge {% if vendor.is_active %}badge-green{% else %}badge-brown{% endif %}">{{ 'Active' if vendor.is_active else 'Paused' }}</span>
+      </div>
+      <dl class="raw-material-detail-grid raw-material-vendor-grid">
+        <div><dt>Contact Person</dt><dd>{{ vendor.contact_person or '—' }}</dd></div>
+        <div><dt>Phone</dt><dd>{{ vendor.phone or '—' }}</dd></div>
+        <div><dt>Email</dt><dd>{{ vendor.email or '—' }}</dd></div>
+        <div><dt>GSTIN</dt><dd>{{ vendor.gstin or '—' }}</dd></div>
+        <div><dt>PAN</dt><dd>{{ vendor.pan or '—' }}</dd></div>
+        <div><dt>Payment Terms</dt><dd>{{ vendor.payment_terms or '—' }}</dd></div>
+        <div><dt>TDS</dt><dd>{{ vendor.tds_payment_type_label }}</dd></div>
+        <div><dt>Address</dt><dd>{{ vendor.address or '—' }}</dd></div>
+      </dl>
+      <div class="raw-material-vendor-actions">
+        <a href="{{ url_for('admin.vendor_detail', vendor_id=vendor.id) }}" class="btn btn-outline btn-sm">View Vendor</a>
+        {% if can_admin_manager %}<a href="#management" class="btn btn-ghost btn-sm" data-segment-link="management">Edit Material</a>{% endif %}
+        {% if last_purchase and last_purchase.purchase_order %}<a href="{{ url_for('admin.purchase_order_detail', order_id=last_purchase.purchase_order.id) }}" class="btn btn-ghost btn-sm">Purchase History</a>{% endif %}
+      </div>
+    </article>
+    {% elif material.supplier %}
+    <article class="raw-material-vendor-card">
+      <div class="raw-material-vendor-card-head">
+        <div>
+          <span class="portal-auth-kicker">Supplier</span>
+          <h2>{{ material.supplier }}</h2>
+        </div>
+        <span class="badge badge-brown">Free Text</span>
+      </div>
+      <p class="text-muted">This raw material has a supplier name but no linked vendor record.</p>
+      {% if can_admin_manager %}<a href="#management" class="btn btn-outline btn-sm" data-segment-link="management">Edit Material</a>{% endif %}
+    </article>
+    {% else %}
+    <div class="raw-material-empty-panel">
+      <strong>No vendor linked to this raw material.</strong>
+      {% if can_admin_manager %}<a href="#management" class="btn btn-outline btn-sm" data-segment-link="management">Edit Material</a>{% endif %}
+    </div>
+    {% endif %}
+
+    {% if vendor_links %}
+    <div class="raw-material-vendor-links">
+      <h3>Recent Vendors / Purchase Sources</h3>
+      <div class="table-wrap">
+        <table class="table raw-material-history-table">
+          <thead>
+            <tr>
+              <th>Vendor</th>
+              <th class="num">Typical Cost</th>
+              <th class="num">Last Cost</th>
+              <th class="date">Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for link in vendor_links %}
+            <tr>
+              <td>{% if link.vendor %}<a href="{{ url_for('admin.vendor_detail', vendor_id=link.vendor.id) }}">{{ link.vendor.name }}</a>{% else %}—{% endif %}</td>
+              <td class="num">₹{{ link.typical_unit_cost or 0 }}</td>
+              <td class="num">₹{{ link.last_unit_cost or 0 }}</td>
+              <td class="date">{{ link.updated_at.strftime('%d %b %Y') if link.updated_at else '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+
+    {% if last_purchase %}
+    <div class="raw-material-last-purchase raw-material-last-purchase--compact">
+      <div><span>Last Purchase</span><strong>{{ last_purchase.purchase_order.order_date.strftime('%d %b %Y') if last_purchase.purchase_order.order_date else '—' }}</strong></div>
+      <div><span>Supplier</span><strong>{{ last_purchase.vendor.name if last_purchase.vendor else '—' }}</strong></div>
+      <div><span>Quantity</span><strong>{{ last_purchase.quantity }} {{ material.unit }}</strong></div>
+      <div><span>Cost</span><strong>₹{{ last_purchase.unit_cost }}/{{ material.unit }}</strong></div>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
 {% if can_admin_manager %}
-<section id="management" class="card raw-material-detail-section raw-material-management-section">
+<section id="management" class="card raw-material-detail-section raw-material-management-section" role="tabpanel" aria-labelledby="raw-tab-management" data-segment-panel="management" hidden>
   <div class="card-header">Inventory Management</div>
   <div class="card-body raw-material-management-grid">
     <div class="raw-material-management-panel">

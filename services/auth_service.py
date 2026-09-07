@@ -4,11 +4,29 @@ from models import LoginHistory, db
 from repositories import UserRepository
 from clock import utcnow
 from utils.security import admin_2fa_provision, get_login_lockout_window
+from .security_event_catalog import (
+    AUTH_LOGIN_BLOCKED,
+    AUTH_LOGIN_FAILED,
+    AUTH_LOGIN_SUCCESS,
+    AUTH_PASSWORD_CHANGED,
+    AUTH_PASSWORD_RESET_REQUESTED,
+)
 
 
 class AuthService:
-    def __init__(self, user_repository=None):
+    def __init__(self, user_repository=None, security_service=None):
         self.user_repository = user_repository or UserRepository()
+        self.security_service = security_service
+
+    def _security(self):
+        if self.security_service is not None:
+            return self.security_service
+        try:
+            from bootstrap import get_container
+
+            return get_container().security_service
+        except Exception:
+            return None
 
     def get_user_by_email(self, email):
         return self.user_repository.get_by_email(email)
@@ -26,6 +44,59 @@ class AuthService:
                 status=status,
             )
         )
+        security = self._security()
+        if security is None:
+            return
+        event_map = {
+            "success": (AUTH_LOGIN_SUCCESS, "info"),
+            "failed": (AUTH_LOGIN_FAILED, "warning"),
+            "inactive": (AUTH_LOGIN_FAILED, "warning"),
+            "blocked": (AUTH_LOGIN_BLOCKED, "warning"),
+        }
+        event_type, severity = event_map.get(status, (AUTH_LOGIN_FAILED, "warning"))
+        security.record_event(
+            event_type,
+            severity=severity,
+            user_id=user.id,
+            actor_id=user.id,
+            outcome=status,
+            reason=status if status != "success" else "authenticated",
+            details={"portal_role": request.blueprint or ""},
+        )
+
+    def record_password_reset_requested(self, user):
+        security = self._security()
+        if security is None:
+            return
+        security.record_event(
+            AUTH_PASSWORD_RESET_REQUESTED,
+            severity="info",
+            user_id=user.id,
+            actor_id=user.id,
+            outcome="requested",
+            reason="password_reset_email_queued",
+        )
+
+    def record_password_changed(self, user, *, source="unknown", actor_id=None):
+        security = self._security()
+        if security is not None:
+            security.record_event(
+                AUTH_PASSWORD_CHANGED,
+                severity="info",
+                user_id=user.id,
+                actor_id=actor_id or user.id,
+                outcome="changed",
+                reason=source,
+            )
+        try:
+            from bootstrap import get_container
+
+            get_container().rbac_service.invalidate_sessions_after_credential_change(
+                user,
+                actor_id=actor_id,
+            )
+        except Exception:
+            pass
 
     def get_recent_failed_attempts(self, user, config):
         window_start = utcnow() - get_login_lockout_window(config)

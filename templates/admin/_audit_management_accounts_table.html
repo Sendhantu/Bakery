@@ -1,0 +1,21 @@
+<div id="audit-accounts-table" class="table-wrap audit-management-table audit-live-region">
+  <table>
+    <thead><tr><th>Auditor</th><th>Email</th><th>Status</th><th>FY Access</th><th>Last Login</th><th>Open Requirements</th><th>Last Active</th><th>Actions</th></tr></thead>
+    <tbody>
+      {% for auditor in auditors %}
+      <tr>
+        <td><strong>{{ auditor.name }}</strong></td>
+        <td>{{ auditor.email }}</td>
+        <td><span class="audit-status-badge {{ 'status-published' if auditor.is_active else 'status-archived' }}">{{ 'Active' if auditor.is_active else 'Inactive' }}</span></td>
+        <td>FY {{ selected_financial_year }}</td>
+        <td>{{ auditor.last_login_at.strftime('%d %b %Y') if auditor.last_login_at else 'Never' }}</td>
+        <td>{{ auditor_open_counts.get(auditor.id, 0) }}</td>
+        <td>{{ auditor.last_seen_at.strftime('%d %b %Y') if auditor.last_seen_at else '-' }}</td>
+        <td><form method="post" action="{{ url_for('admin.toggle_auditor_account', user_id=auditor.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline btn-sm">{{ 'Deactivate' if auditor.is_active else 'Activate' }}</button></form></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="text-center text-muted">No auditor accounts yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

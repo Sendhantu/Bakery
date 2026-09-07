@@ -41,6 +41,7 @@
 
   <section>
     {% if active_customer is defined and active_customer %}
+    <div class="support-thread-workspace">
     <div class="chat-container support-chat-panel" data-support-chat data-support-customer-id="{{ active_customer.id }}">
       <div class="support-chat-header">
         <span class="support-avatar">{{ (active_customer.name or 'C')[0] }}</span>
@@ -55,7 +56,7 @@
         <div data-support-message-id="{{ msg.id }}">
           <div class="msg-bubble {% if msg.sender_id == current_user.id %}sent{% else %}received{% endif %}">
             <div class="support-message-author">{{ msg.sender.name if msg.sender else 'Support' }}</div>
-            {{ msg.content }}
+            {% include 'includes/_support_message_body.html' %}
             <div class="msg-time">{{ msg.sent_at.strftime('%d %b, %I:%M %p') }}</div>
           </div>
         </div>
@@ -69,6 +70,50 @@
           <button type="submit" class="btn btn-primary" style="flex-shrink:0">Send</button>
         </form>
       </div>
+    </div>
+    <aside class="support-assist-panel">
+      <div class="support-panel-section">
+        <div class="support-panel-title">Past Orders</div>
+        <div class="support-order-list">
+          {% for order in customer_orders %}
+          <label class="support-order-option" for="support-order-{{ order.id }}">
+            <input id="support-order-{{ order.id }}" type="radio" name="order_id" value="{{ order.id }}" form="support-product-form">
+            <span>
+              <strong>{{ order.order_number }}</strong>
+              <small>{{ order.placed_at.strftime('%d %b') if order.placed_at else 'Recent' }} · {{ order.status }} · ₹{{ '%.2f'|format(order.total or 0) }}</small>
+              <em>
+                {% for item in order.items.limit(3).all() %}
+                  {{ item.product_name }}{% if not loop.last %}, {% endif %}
+                {% else %}
+                  No item details saved
+                {% endfor %}
+              </em>
+            </span>
+          </label>
+          {% else %}
+          <div class="support-empty-state">No past orders for this customer yet.</div>
+          {% endfor %}
+        </div>
+      </div>
+      <form id="support-product-form" class="support-panel-section" method="POST" action="{{ url_for('admin.recommend_support_products', customer_id=active_customer.id) }}">
+        <div class="support-panel-title">Menu Picker</div>
+        <textarea class="form-control" name="note" rows="2" maxlength="240" placeholder="Optional note for the customer"></textarea>
+        <div class="support-menu-picker">
+          {% for item in menu_items %}
+          <label class="support-menu-option">
+            <input type="checkbox" name="variant_ids" value="{{ item.variant.id }}">
+            <span>
+              <strong>{{ item.product.name }}</strong>
+              <small>{{ item.variant.name }} · {{ item.category }} · ₹{{ '%.2f'|format(item.price) }} · {{ item.variant.stock }} left</small>
+            </span>
+          </label>
+          {% else %}
+          <div class="support-empty-state">No stocked menu items are available.</div>
+          {% endfor %}
+        </div>
+        <button type="submit" class="btn btn-secondary btn-block">Send Products</button>
+      </form>
+    </aside>
     </div>
     {% else %}
     <div class="support-select-state">

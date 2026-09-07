@@ -1,24 +1,97 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Live & Past Orders - Admin{% endblock %}
 {% block content %}
-<div data-live-refresh="15000" data-live-refresh-source="{{ url_for('admin.live_past_orders', q=search) }}">
-  <div class="flex justify-between items-center mb-4 gap-2 flex-wrap">
+<div class="order-ops-dashboard"
+     data-live-module="order-monitor"
+     data-live-refresh="15000"
+     data-live-refresh-source="{{ url_for('admin.live_past_orders', q=search, status=selected_status, payment=selected_payment, channel=selected_channel, fulfillment=selected_fulfillment, sort=selected_sort, view=selected_view) }}"
+     data-active-view="{{ selected_view }}">
+  <div class="order-ops-header">
     <div>
       <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown);margin-bottom:0.2rem">Live & Past Orders</h1>
-      <p class="text-muted">Track the live queue separately from completed order history.</p>
-      <div class="flex gap-2 flex-wrap mt-2">
-        <span class="badge badge-orange">Live: {{ live_statuses|join(', ')|replace('_', ' ') }}</span>
-        <span class="badge badge-brown">Past: {{ past_statuses|join(', ')|replace('_', ' ') }}</span>
-      </div>
+      <p class="text-muted">Monitor active orders and review completed order history in real time.</p>
     </div>
-    <form method="GET" action="{{ url_for('admin.live_past_orders') }}" class="admin-toolbar-search">
-      <input class="form-control" type="search" name="q" value="{{ search or '' }}" placeholder="Search order, customer, email, phone">
-      <button type="submit" class="btn btn-outline btn-sm">Search</button>
-      {% if search %}
-      <a href="{{ url_for('admin.live_past_orders') }}" class="btn btn-ghost btn-sm">Clear</a>
-      {% endif %}
-    </form>
+    <div class="order-ops-live-state">
+      <span class="live-dot" aria-hidden="true"></span>
+      <span>Live</span>
+      <small>Auto refresh: 15s</small>
+    </div>
   </div>
+
+  <div class="segmented-control order-monitor-tabs" data-segmented-control role="tablist" aria-label="Order monitor views">
+    <span class="segmented-indicator" data-segmented-indicator aria-hidden="true"></span>
+    <button type="button" class="segmented-option" role="tab" id="order-tab-live" aria-controls="order-panel-live" data-order-view-tab="live">
+      Live Orders
+    </button>
+    <button type="button" class="segmented-option" role="tab" id="order-tab-past" aria-controls="order-panel-past" data-order-view-tab="past">
+      Past Orders
+    </button>
+  </div>
+
+  <form method="GET" action="{{ url_for('admin.live_past_orders') }}" class="order-monitor-toolbar">
+    <input type="hidden" name="view" value="{{ selected_view }}" data-order-view-input>
+    <div class="order-monitor-search">
+      <label class="sr-only" for="order-monitor-search">Search orders</label>
+      <input id="order-monitor-search" class="form-control" type="search" name="q" value="{{ search or '' }}" placeholder="Search order, customer, email or phone...">
+    </div>
+    <div>
+      <label class="sr-only" for="order-monitor-status">Status</label>
+      <select id="order-monitor-status" class="form-control" name="status">
+        <option value="">All Statuses</option>
+        <optgroup label="Live Orders">
+          {% for option in live_status_options %}
+          <option value="{{ option.value }}" {% if selected_status == option.value %}selected{% endif %}>{{ option.label }}</option>
+          {% endfor %}
+        </optgroup>
+        <optgroup label="Past Orders">
+          {% for option in past_status_options %}
+          <option value="{{ option.value }}" {% if selected_status == option.value %}selected{% endif %}>{{ option.label }}</option>
+          {% endfor %}
+        </optgroup>
+      </select>
+    </div>
+    <div>
+      <label class="sr-only" for="order-monitor-payment">Payment</label>
+      <select id="order-monitor-payment" class="form-control" name="payment">
+        <option value="">All Payments</option>
+        {% for option in payment_options %}
+        <option value="{{ option.value }}" {% if selected_payment == option.value %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="sr-only" for="order-monitor-channel">Channel</label>
+      <select id="order-monitor-channel" class="form-control" name="channel">
+        <option value="">All Channels</option>
+        {% for option in channel_options %}
+        <option value="{{ option.value }}" {% if selected_channel == option.value %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="sr-only" for="order-monitor-fulfillment">Fulfillment</label>
+      <select id="order-monitor-fulfillment" class="form-control" name="fulfillment">
+        <option value="">All Fulfillment</option>
+        {% for option in fulfillment_options %}
+        <option value="{{ option.value }}" {% if selected_fulfillment == option.value %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="sr-only" for="order-monitor-sort">Sort</label>
+      <select id="order-monitor-sort" class="form-control" name="sort">
+        <option value="">Default Sort</option>
+        <option value="oldest" {% if selected_sort == 'oldest' %}selected{% endif %}>Oldest First</option>
+        <option value="newest" {% if selected_sort == 'newest' %}selected{% endif %}>Newest First</option>
+        <option value="highest" {% if selected_sort == 'highest' %}selected{% endif %}>Highest Value</option>
+        <option value="lowest" {% if selected_sort == 'lowest' %}selected{% endif %}>Lowest Value</option>
+      </select>
+    </div>
+    <button type="submit" class="btn btn-outline btn-sm">Apply</button>
+    {% if active_filters or selected_sort %}
+    <a href="{{ url_for('admin.live_past_orders', view=selected_view) }}" class="btn btn-ghost btn-sm">Clear</a>
+    {% endif %}
+    </form>
 
   {% include 'admin/_order_monitor_live.html' %}
 </div>

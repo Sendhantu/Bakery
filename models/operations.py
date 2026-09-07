@@ -371,7 +371,7 @@ class SearchAnalytics(db.Model):
     hit_count = db.Column(db.Integer, default=0)
     last_searched_at = db.Column(db.DateTime, default=utcnow, nullable=False)
 
-    product = db.relationship("Product")
+    product = db.relationship("Product", back_populates="search_analytics")
 
     __table_args__ = (
         db.UniqueConstraint("query_text", "product_id", name="uq_search_query_product"),

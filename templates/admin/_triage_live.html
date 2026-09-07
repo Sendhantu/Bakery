@@ -1,32 +1,171 @@
-<div id="admin-triage-live">
-  <div class="card">
-    <div class="card-header">Queue snapshot</div>
-    <div class="card-body">
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Priority</th>
-              <th>Order</th>
-              <th>Status</th>
-              <th>Note</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for order_id in report.priority_order %}
-              {% set order_result = order_map[order_id] %}
-              <tr>
-                <td>#{{ loop.index }}</td>
-                <td><a href="{{ url_for('admin.order_detail', order_id=order_result.order.id) }}">#{{ order_result.order.order_number }}</a></td>
-                <td><span class="badge {% if order_result.status == 'fulfillable_now' %}badge-green{% elif order_result.status == 'fulfillable_with_restock' %}badge-orange{% else %}badge-red{% endif %}">{{ order_result.status.replace('_', ' ') }}</span></td>
-                <td>{{ notes.get(order_result.order.id, order_result.note) }}</td>
-              </tr>
-            {% else %}
-              <tr><td colspan="4" style="text-align:center;padding:1.5rem;color:var(--text-muted)">No pending orders to triage.</td></tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
+{% set status_labels = {
+  'fulfillable_now': 'Ready Now',
+  'fulfillable_with_restock': 'Needs Restock',
+  'blocked': 'Blocked'
+} %}
+{% set status_badges = {
+  'fulfillable_now': 'badge-green',
+  'fulfillable_with_restock': 'badge-orange',
+  'blocked': 'badge-red'
+} %}
+{% set status_classes = {
+  'fulfillable_now': 'is-ready',
+  'fulfillable_with_restock': 'is-restock',
+  'blocked': 'is-blocked'
+} %}
+{% set status_icons = {
+  'fulfillable_now': 'Ready',
+  'fulfillable_with_restock': 'Restock',
+  'blocked': 'Blocked'
+} %}
+{% set ready_count = report.grouped_results.fulfillable_now|length %}
+{% set restock_count = report.grouped_results.fulfillable_with_restock|length %}
+{% set blocked_count = report.grouped_results.blocked|length %}
+{% set pending_count = report.priority_order|length %}
+<div id="admin-triage-live" class="triage-live">
+  <div class="triage-summary-grid" aria-label="Smart Triage summary">
+    <section class="triage-summary-card is-pending" data-triage-count="pending">
+      <span>Pending Orders</span>
+      <strong>{{ pending_count }}</strong>
+    </section>
+    <section class="triage-summary-card is-ready" data-triage-count="ready">
+      <span>Ready Now</span>
+      <strong>{{ ready_count }}</strong>
+    </section>
+    <section class="triage-summary-card is-restock" data-triage-count="restock">
+      <span>Needs Restock</span>
+      <strong>{{ restock_count }}</strong>
+    </section>
+    <section class="triage-summary-card is-blocked" data-triage-count="blocked">
+      <span>Blocked</span>
+      <strong>{{ blocked_count }}</strong>
+    </section>
+  </div>
+
+  {% if pending_count == 0 %}
+  <section class="triage-empty-state">
+    <span class="triage-empty-icon" aria-hidden="true">✓</span>
+    <strong>All caught up</strong>
+    <p>No pending orders require triage right now.</p>
+    <span>New pending orders will automatically appear here.</span>
+    <a href="{{ url_for('admin.orders') }}" class="btn btn-outline btn-sm">View Live Orders</a>
+  </section>
+  {% else %}
+  <div class="triage-tools" data-triage-tools>
+    <label class="triage-search">
+      <span class="sr-only">Search triage orders</span>
+      <input type="search" placeholder="Search orders, customers or products..." data-triage-search>
+    </label>
+    <div class="triage-filters" role="group" aria-label="Filter triage orders">
+      <button type="button" class="triage-filter is-active" data-triage-filter="all">All</button>
+      <button type="button" class="triage-filter" data-triage-filter="urgent">Urgent</button>
+      <button type="button" class="triage-filter" data-triage-filter="restock">Restock</button>
+      <button type="button" class="triage-filter" data-triage-filter="blocked">Blocked</button>
+      <button type="button" class="triage-filter" data-triage-filter="ready">Ready</button>
     </div>
   </div>
+  <section class="card triage-queue">
+    <div class="card-header triage-section-title">
+      <span>Production Queue</span>
+      <span class="badge badge-brown">{{ pending_count }} pending</span>
+    </div>
+    <div class="triage-queue-scroll" data-preserve-scroll-key="triage-production-queue">
+      <table class="triage-queue-table">
+        <thead>
+          <tr>
+            <th>Priority</th>
+            <th>Order</th>
+            <th>Customer</th>
+            <th>Items</th>
+            <th>Status</th>
+            <th>Reason</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for order_id in report.priority_order %}
+            {% set order_result = order_map[order_id] %}
+            {% set first_shortage = order_result.shortages[0] if order_result.shortages else none %}
+            <tr class="triage-order-row" data-triage-item data-triage-status="{% if order_result.status == 'blocked' %}blocked{% elif order_result.status == 'fulfillable_with_restock' %}restock{% else %}ready{% endif %}" data-triage-search-text="{{ order_result.order.order_number }} {{ order_result.order.customer.name if order_result.order.customer else 'Guest' }} {% for item in order_result.order.items.all() %}{{ item.product_name }}{% endfor %}">
+              <td class="triage-priority">#{{ loop.index }}</td>
+              <td>
+                <a href="{{ url_for('admin.order_detail', order_id=order_result.order.id) }}">#{{ order_result.order.order_number }}</a>
+              </td>
+              <td>{{ order_result.order.customer.name if order_result.order.customer else 'Guest' }}</td>
+              <td>{{ order_result.item_count }} items</td>
+              <td>
+                <span class="badge {{ status_badges[order_result.status] }}">{{ status_labels[order_result.status] }}</span>
+              </td>
+              <td class="triage-reason">
+                {% if first_shortage %}
+                  {{ first_shortage.material_name }} short by {{ first_shortage.shortage_qty }} {{ first_shortage.unit }}{% if order_result.shortages|length > 1 %} + {{ order_result.shortages|length - 1 }} more{% endif %}
+                {% elif order_result.status == 'fulfillable_now' %}
+                  All required materials available
+                {% else %}
+                  {{ notes.get(order_result.order.id, order_result.note) }}
+                {% endif %}
+              </td>
+              <td class="triage-actions">
+                {% if order_result.shortages %}
+                <a href="{{ url_for('admin.raw_materials') }}" class="btn btn-outline btn-sm">Manage Raw Materials</a>
+                {% endif %}
+                <a href="{{ url_for('admin.order_detail', order_id=order_result.order.id) }}" class="btn btn-primary btn-sm">View Order</a>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="triage-status-grid" aria-label="Readiness buckets">
+    {% for status in report.status_order %}
+      {% set grouped = report.grouped_results[status] %}
+      <article class="triage-status-panel {{ status_classes[status] }}">
+        <div class="triage-status-panel-head">
+          <div>
+            <span>{{ status_icons[status] }}</span>
+            <strong>{{ status_labels[status] }}</strong>
+          </div>
+          <span class="badge {{ status_badges[status] }}">{{ grouped|length }}</span>
+        </div>
+        <div class="triage-status-list" data-preserve-scroll-key="triage-status-{{ status_classes[status] }}">
+          {% for order_result in grouped %}
+            <div class="triage-order-card" data-triage-item data-triage-status="{% if order_result.status == 'blocked' %}blocked{% elif order_result.status == 'fulfillable_with_restock' %}restock{% else %}ready{% endif %}" data-triage-search-text="{{ order_result.order.order_number }} {{ order_result.order.customer.name if order_result.order.customer else 'Guest' }} {% for item in order_result.order.items.all() %}{{ item.product_name }}{% endfor %}">
+              <div class="triage-order-card-head">
+                <div>
+                  <strong>Order #{{ order_result.order.order_number }}</strong>
+                  <span>{{ order_result.order.customer.name if order_result.order.customer else 'Guest' }} · {{ order_result.item_count }} items</span>
+                </div>
+                <span class="badge {{ status_badges[order_result.status] }}">{{ status_labels[order_result.status] }}</span>
+              </div>
+              {% if order_result.shortages %}
+              <div class="triage-shortage-list">
+                {% for shortage in order_result.shortages %}
+                <div class="triage-shortage">
+                  <strong>{{ shortage.material_name }}</strong>
+                  <span>Short by: {{ shortage.shortage_qty }} {{ shortage.unit }}</span>
+                  <span>Current: {{ shortage.current_stock }} {{ shortage.unit }}</span>
+                  <span>Reorder level: {{ shortage.reorder_level }} {{ shortage.unit }}</span>
+                </div>
+                {% endfor %}
+              </div>
+              {% else %}
+              <p class="triage-note">All required materials available.</p>
+              {% endif %}
+              <div class="triage-order-card-actions">
+                {% if order_result.shortages %}
+                <a href="{{ url_for('admin.raw_materials') }}" class="btn btn-outline btn-sm">Manage Raw Materials</a>
+                {% endif %}
+                <a href="{{ url_for('admin.order_detail', order_id=order_result.order.id) }}" class="btn btn-ghost btn-sm">View Order</a>
+              </div>
+            </div>
+          {% else %}
+            <div class="triage-panel-empty">No orders</div>
+          {% endfor %}
+        </div>
+      </article>
+    {% endfor %}
+  </section>
+  {% endif %}
 </div>

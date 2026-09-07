@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from models import Category, Product, ProductVariant, RawMaterial, db
+from models import Category, Product, ProductVariant, RawMaterial, SearchAnalytics, db
 
 
 def sign_in(test_client, email="admin@bakery.com", password="Admin@bakery"):
@@ -48,6 +48,64 @@ def test_product_pause_resume_and_delete_actions_render_for_inactive_products(ap
         assert db.session.get(Product, product_id) is None
 
 
+def test_product_delete_cleans_search_analytics(app_factory):
+    app = app_factory("admin")
+    client = app.test_client()
+    with app.app_context():
+        product = Product(
+            name="Search Analytics Product",
+            base_price=Decimal("49"),
+            is_active=False,
+        )
+        db.session.add(product)
+        db.session.flush()
+        db.session.add(
+            SearchAnalytics(query_text="search analytics", product_id=product.id)
+        )
+        db.session.commit()
+        product_id = product.id
+
+    sign_in(client)
+    response = client.post(
+        f"/admin/products/{product_id}/remove",
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    with app.app_context():
+        assert db.session.get(Product, product_id) is None
+        assert SearchAnalytics.query.filter_by(product_id=product_id).count() == 0
+
+
+def test_bulk_product_actions_pause_and_delete_selected_products(app_factory):
+    app = app_factory("admin")
+    client = app.test_client()
+    with app.app_context():
+        active_one = Product(name="Bulk Active One", base_price=Decimal("20"))
+        active_two = Product(name="Bulk Active Two", base_price=Decimal("25"))
+        db.session.add_all([active_one, active_two])
+        db.session.commit()
+        active_ids = [active_one.id, active_two.id]
+
+    sign_in(client)
+    paused = client.post(
+        "/admin/products/bulk-action",
+        data={"action": "pause", "product_ids": active_ids},
+        follow_redirects=True,
+    )
+    assert paused.status_code == 200
+    with app.app_context():
+        assert all(not db.session.get(Product, product_id).is_active for product_id in active_ids)
+
+    deleted = client.post(
+        "/admin/products/bulk-action",
+        data={"action": "delete", "product_ids": active_ids},
+        follow_redirects=True,
+    )
+    assert deleted.status_code == 200
+    with app.app_context():
+        assert all(db.session.get(Product, product_id) is None for product_id in active_ids)
+
+
 def test_category_edit_and_delete_controls_update_empty_categories(app_factory):
     app = app_factory("admin")
     client = app.test_client()
@@ -63,6 +121,7 @@ def test_category_edit_and_delete_controls_update_empty_categories(app_factory):
     assert page.status_code == 200
     assert b"Edit Category" in page.data
     assert b"Delete Category" in page.data
+    assert b"Existing products will be kept as uncategorized" in page.data
 
     edited = client.post(
         f"/admin/categories/{category_id}/edit",
@@ -78,7 +137,7 @@ def test_category_edit_and_delete_controls_update_empty_categories(app_factory):
         assert db.session.get(Category, category_id) is None
 
 
-def test_category_delete_blocks_categories_that_still_have_products(app_factory):
+def test_category_delete_keeps_products_as_uncategorized(app_factory):
     app = app_factory("admin")
     client = app.test_client()
     with app.app_context():
@@ -89,19 +148,71 @@ def test_category_delete_blocks_categories_that_still_have_products(app_factory)
             category=category,
             is_active=True,
         )
-        db.session.add_all([category, product])
+        variant = ProductVariant(
+            product=product,
+            name="Default",
+            price=Decimal("80"),
+            stock=4,
+        )
+        db.session.add_all([category, product, variant])
         db.session.commit()
         category_id = category.id
+        product_id = product.id
+        variant_id = variant.id
 
     sign_in(client)
     response = client.post(f"/admin/categories/{category_id}/delete", follow_redirects=True)
     assert response.status_code == 200
-    assert b"Move products out of this category" in response.data
+    assert b"Products were kept as uncategorized" in response.data
     with app.app_context():
-        assert db.session.get(Category, category_id) is not None
+        assert db.session.get(Category, category_id) is None
+        preserved_product = db.session.get(Product, product_id)
+        assert preserved_product is not None
+        assert preserved_product.category_id is None
+        preserved_variant = db.session.get(ProductVariant, variant_id)
+        assert preserved_variant is not None
+        assert preserved_variant.product_id == product_id
 
 
-def test_inventory_product_and_material_subsections_render_full_width(app_factory):
+def test_category_image_src_handles_supported_sources(app_factory):
+    app = app_factory("admin")
+    with app.test_request_context():
+        assert (
+            Category(
+                name="Cloudinary",
+                image_url="https://res.cloudinary.com/demo/image/upload/cake.webp",
+            ).image_src
+            == "https://res.cloudinary.com/demo/image/upload/cake.webp"
+        )
+        assert (
+            Category(
+                name="External",
+                image_url="https://example.com/category.jpg",
+            ).image_src
+            == "https://example.com/category.jpg"
+        )
+        assert (
+            Category(
+                name="Local Upload",
+                image="/static/uploads/products/category-cake.png",
+            ).image_src
+            == "/static/uploads/products/category-cake.png"
+        )
+        assert (
+            Category(
+                name="Local URL",
+                image_url="/static/uploads/products/category-pastry.png",
+            ).image_src
+            == "/static/uploads/products/category-pastry.png"
+        )
+        assert (
+            Category(name="Legacy", image="legacy-category.jpg").image_src
+            == "/static/images/categories/legacy-category.jpg"
+        )
+        assert Category(name="Missing").image_src.startswith("https://images.unsplash.com/")
+
+
+def test_inventory_product_rows_and_raw_material_navigation(app_factory):
     app = app_factory("admin")
     client = app.test_client()
     with app.app_context():
@@ -128,14 +239,15 @@ def test_inventory_product_and_material_subsections_render_full_width(app_factor
 
     products = client.get("/admin/inventory?view=products")
     assert products.status_code == 200
-    assert b"Full-screen product stock" in products.data
+    assert b"Monitor product stock, availability, sales and material readiness." in products.data
     assert b"Inventory Section Cake" in products.data
+    assert b'class="inventory-product-row"' in products.data
+    assert b'data-inventory-search' in products.data
+    assert b'href="/admin/raw-materials"' in products.data
+    assert b"Full Material Manager" not in products.data
     assert b"Details" in products.data
     assert b"Edit" in products.data
 
-    materials = client.get("/admin/inventory?view=materials")
+    materials = client.get("/admin/raw-materials")
     assert materials.status_code == 200
-    assert b"Full-screen material stock" in materials.data
     assert b"Inventory Section Flour" in materials.data
-    assert b"Details" in materials.data
-    assert b"Edit" in materials.data

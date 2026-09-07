@@ -1,0 +1,48 @@
+<div id="audit-activity-panels" class="audit-workspace-grid audit-live-region">
+  <section class="card audit-panel">
+    <div class="card-header audit-card-header">
+      <div>
+        <span class="audit-eyebrow">Requirement Trail</span>
+        <strong>Access & Activity</strong>
+      </div>
+    </div>
+    <div class="audit-timeline">
+      {% for event in activity %}
+      <article>
+        <time>{{ event.created_at.strftime('%d %b %Y %H:%M') }}</time>
+        <strong>{{ event.actor.name if event.actor else 'System' }} - {{ event.event_type.replace('_', ' ').title() }}</strong>
+        <p>{{ event.requirement.title if event.requirement else 'Requirement' }}</p>
+        {% if event.message %}<small>{{ event.message }}</small>{% endif %}
+      </article>
+      {% else %}
+      <div class="audit-empty-state"><strong>No requirement activity yet.</strong></div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <aside class="card audit-panel">
+    <div class="card-header audit-card-header">
+      <div>
+        <span class="audit-eyebrow">System Trail</span>
+        <strong>Recent Audit Logs</strong>
+      </div>
+    </div>
+    <div class="table-wrap audit-management-table">
+      <table>
+        <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Resource</th></tr></thead>
+        <tbody>
+          {% for log in audit_logs %}
+          <tr>
+            <td>{{ log.created_at.strftime('%d %b %H:%M') }}</td>
+            <td>{{ log.actor.name if log.actor else 'System' }}</td>
+            <td>{{ log.action.replace('_', ' ').title() }}</td>
+            <td>{{ log.entity_type }}{% if log.entity_id %} #{{ log.entity_id }}{% endif %}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="4" class="text-center text-muted">No audit log entries yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </aside>
+</div>

@@ -58,7 +58,7 @@
         <div class="category-action-row">
           <button type="button" class="btn btn-outline btn-sm" data-toggle-target="#category-edit-{{ c.id }}">Edit Category</button>
           <form method="POST" action="{{ url_for('admin.delete_category', category_id=c.id) }}">
-            <button type="submit" class="btn btn-danger btn-sm" data-confirm="Delete this category? Categories with products must be emptied first.">Delete Category</button>
+            <button type="submit" class="btn btn-danger btn-sm" data-confirm="Delete this category? Existing products will be kept as uncategorized.">Delete Category</button>
           </form>
         </div>
 

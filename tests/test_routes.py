@@ -977,6 +977,11 @@ def test_admin_dashboard_live_refresh_returns_fragments(admin_client):
     login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
     assert login_response.status_code == 302
 
+    page = admin_client.get("/admin/")
+    assert page.status_code == 200
+    assert b"js/admin_live.js" in page.data
+    assert b'data-live-module="dashboard"' in page.data
+
     response = admin_client.get(
         "/admin/",
         headers={
@@ -987,6 +992,29 @@ def test_admin_dashboard_live_refresh_returns_fragments(admin_client):
     assert response.status_code == 200
     assert response.is_json
     assert "#admin-dashboard-live" in response.json["fragments"]
+
+
+def test_admin_live_versions_returns_change_tokens(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    response = admin_client.get(
+        "/admin/api/live/versions",
+        headers={"Accept": "application/json"},
+    )
+
+    assert response.status_code == 200
+    assert response.is_json
+    assert set(response.json["versions"]) == {
+        "orders",
+        "inventory",
+        "finance",
+        "delivery",
+        "support",
+        "audit",
+        "customers",
+    }
+    assert isinstance(response.json["versions"]["orders"], str)
 
 
 def test_admin_navigation_header_returns_full_html(admin_client):
@@ -1128,6 +1156,18 @@ def test_kitchen_display_shows_priority_and_queue_orders_only(admin_client):
     )
     assert b"customer@test.com" not in response.data
 
+    fragment_response = admin_client.get(
+        "/admin/kds",
+        headers={
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "application/json",
+        },
+    )
+    assert fragment_response.status_code == 200
+    assert fragment_response.is_json
+    assert "#admin-kds-live" in fragment_response.json["fragments"]
+    assert "Priority Kitchen Cake" in fragment_response.json["fragments"]["#admin-kds-live"]
+
 
 def test_admin_live_past_orders_split_active_and_closed_orders(admin_client):
     login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
@@ -1136,12 +1176,27 @@ def test_admin_live_past_orders_split_active_and_closed_orders(admin_client):
     with admin_client.application.app_context():
         customer = User.query.filter_by(email="customer@test.com").first()
         assert customer is not None
+        older_live_order = Order(
+            order_number="LIVE-SPLIT-0",
+            user_id=customer.id,
+            status="PLACED",
+            payment_status="PAID",
+            payment_method="CARD",
+            channel="online",
+            fulfillment_type="DELIVERY",
+            subtotal=Decimal("280"),
+            total=Decimal("294"),
+            gst_amount=Decimal("14"),
+            placed_at=utcnow() - timedelta(minutes=30),
+        )
         live_order = Order(
             order_number="LIVE-SPLIT-1",
             user_id=customer.id,
             status="PREPARING",
             payment_status="PENDING",
             payment_method="COD",
+            channel="counter",
+            fulfillment_type="PICKUP",
             subtotal=Decimal("180"),
             total=Decimal("189"),
             gst_amount=Decimal("9"),
@@ -1153,12 +1208,28 @@ def test_admin_live_past_orders_split_active_and_closed_orders(admin_client):
             status="DELIVERED",
             payment_status="PAID",
             payment_method="UPI",
+            channel="online",
+            fulfillment_type="DELIVERY",
             subtotal=Decimal("220"),
             total=Decimal("231"),
             gst_amount=Decimal("11"),
             placed_at=utcnow() - timedelta(days=1),
+            updated_at=utcnow() - timedelta(hours=2),
         )
-        db.session.add_all([live_order, past_order])
+        older_past_order = Order(
+            order_number="PAST-SPLIT-0",
+            user_id=customer.id,
+            status="CANCELLED",
+            payment_status="CANCELLED",
+            payment_method="UPI",
+            channel="online",
+            fulfillment_type="DELIVERY",
+            subtotal=Decimal("120"),
+            total=Decimal("126"),
+            gst_amount=Decimal("6"),
+            placed_at=utcnow() - timedelta(days=2),
+        )
+        db.session.add_all([older_live_order, live_order, past_order, older_past_order])
         db.session.commit()
 
     response = admin_client.get("/admin/orders/live-past?q=SPLIT")
@@ -1166,13 +1237,43 @@ def test_admin_live_past_orders_split_active_and_closed_orders(admin_client):
     assert response.status_code == 200
     html = response.data.decode()
     assert "Live & Past Orders" in html
+    assert "Monitor active orders and review completed order history in real time." in html
+    assert "data-live-refresh=\"15000\"" in html
+    assert "q=SPLIT" in html
+    assert "role=\"tablist\"" in html
+    assert "data-order-view-tab=\"live\"" in html
+    assert "data-order-view-tab=\"past\"" in html
+    assert "data-active-view=\"live\"" in html
+    assert "Live Orders" in html
+    assert "Needs Attention" in html
+    assert "Pending" in html
+    assert "Preparing" in html
+    assert "Out for Delivery" in html
+    assert "Closed Today" in html
+    assert "All Payments" in html
+    assert "All Channels" in html
+    assert "All Fulfillment" in html
+    assert "Oldest First" in html
+    assert "Newest First" in html
     assert "Live Orders" in html
     assert "Past Orders" in html
+    assert "LIVE-SPLIT-0" in html
     assert "LIVE-SPLIT-1" in html
+    assert "PAST-SPLIT-0" in html
     assert "PAST-SPLIT-1" in html
+    assert html.index("LIVE-SPLIT-0") < html.index("LIVE-SPLIT-1")
+    assert html.index("PAST-SPLIT-1") < html.index("PAST-SPLIT-0")
     assert html.index("LIVE-SPLIT-1") < html.index("PAST-SPLIT-1")
     assert "PREPARING" in html
     assert "DELIVERED" in html
+    assert "Paid" in html
+    assert "Pending" in html
+    assert "Counter" in html
+    assert "Pickup" in html
+    assert "Manage" in html
+    assert "View" in html
+    assert "/admin/orders/" in html
+    assert "ago" in html
 
     fragment_response = admin_client.get(
         "/admin/orders/live-past?q=SPLIT",
@@ -1186,6 +1287,32 @@ def test_admin_live_past_orders_split_active_and_closed_orders(admin_client):
     assert "#admin-order-monitor-live" in payload["fragments"]
     assert "LIVE-SPLIT-1" in payload["fragments"]["#admin-order-monitor-live"]
     assert "PAST-SPLIT-1" in payload["fragments"]["#admin-order-monitor-live"]
+
+    filtered_response = admin_client.get(
+        "/admin/orders/live-past?q=SPLIT&view=past&status=DELIVERED&payment=PAID&channel=online&fulfillment=DELIVERY&sort=highest"
+    )
+    filtered_html = filtered_response.data.decode()
+    assert filtered_response.status_code == 200
+    assert "data-active-view=\"past\"" in filtered_html
+    assert "PAST-SPLIT-1" in filtered_html
+    assert "PAST-SPLIT-0" not in filtered_html
+
+    with admin_client.application.app_context():
+        assert Order.query.filter_by(order_number="LIVE-SPLIT-1").first().status == "PREPARING"
+        assert Order.query.filter_by(order_number="PAST-SPLIT-1").first().status == "DELIVERED"
+
+
+def test_admin_live_past_orders_empty_states(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    response = admin_client.get("/admin/orders/live-past?q=NO_SUCH_ORDER_98765")
+
+    assert response.status_code == 200
+    html = response.data.decode()
+    assert "Live queue clear" in html
+    assert "No active orders need attention right now." in html
+    assert "No past orders match the current filters." in html
 
 
 def test_raw_materials_page_shows_readable_material_details(admin_client):
@@ -1232,7 +1359,7 @@ def test_raw_materials_page_shows_readable_material_details(admin_client):
     assert b"Cocoa Vendor" in detail_response.data
     assert b"Keep dry" in detail_response.data
     assert b"Purchase History" in detail_response.data
-    assert b"Stock Movement History" in detail_response.data
+    assert b"Recent Stock Updates" in detail_response.data
     assert b"Batches" in detail_response.data
     assert b"Raw Materials" in detail_response.data
 
@@ -1361,40 +1488,58 @@ def test_admin_triage_page_renders_pending_order_groups(admin_client):
     assert login_response.status_code == 302
 
     with admin_client.application.app_context():
+        Order.query.filter(Order.status.in_(["PLACED", "PREPARING"])).update(
+            {"status": "DELIVERED"},
+            synchronize_session=False,
+        )
         customer = User.query.filter_by(email="customer@test.com").first()
         assert customer is not None
 
-        flour = RawMaterial(
-            name="TRIAGE_FLOUR",
+        ready_flour = RawMaterial(
+            name="TRIAGE_READY_FLOUR",
             unit="kg",
-            stock=Decimal("8"),
-            reorder_level=Decimal("3"),
+            stock=Decimal("10"),
+            reorder_level=Decimal("1"),
             is_active=True,
         )
-        butter = RawMaterial(
-            name="TRIAGE_BUTTER",
+        cream = RawMaterial(
+            name="TRIAGE_CREAM",
             unit="kg",
-            stock=Decimal("1"),
-            reorder_level=Decimal("2"),
+            stock=Decimal("0.25"),
+            reorder_level=Decimal("1"),
             is_active=True,
         )
-        db.session.add_all([flour, butter])
+        chocolate = RawMaterial(
+            name="TRIAGE_CHOCOLATE",
+            unit="kg",
+            stock=Decimal("0.25"),
+            reorder_level=Decimal("0"),
+            is_active=True,
+        )
+        db.session.add_all([ready_flour, cream, chocolate])
         db.session.flush()
 
-        product = Product(name="Cake Slice", base_price=199, is_active=True)
-        db.session.add(product)
+        ready_product = Product(name="Ready Cake Slice", base_price=199, is_active=True)
+        restock_product = Product(name="Cream Cake Slice", base_price=199, is_active=True)
+        blocked_product = Product(name="Chocolate Cake Slice", base_price=199, is_active=True)
+        db.session.add_all([ready_product, restock_product, blocked_product])
         db.session.flush()
 
         db.session.add_all(
             [
                 ProductMaterial(
-                    product_id=product.id,
-                    raw_material_id=flour.id,
-                    quantity_required=Decimal("2"),
+                    product_id=ready_product.id,
+                    raw_material_id=ready_flour.id,
+                    quantity_required=Decimal("1"),
                 ),
                 ProductMaterial(
-                    product_id=product.id,
-                    raw_material_id=butter.id,
+                    product_id=restock_product.id,
+                    raw_material_id=cream.id,
+                    quantity_required=Decimal("1"),
+                ),
+                ProductMaterial(
+                    product_id=blocked_product.id,
+                    raw_material_id=chocolate.id,
                     quantity_required=Decimal("1"),
                 ),
             ]
@@ -1412,7 +1557,7 @@ def test_admin_triage_page_renders_pending_order_groups(admin_client):
             phone="9999999999",
             delivery_slot="09:00 - 11:00",
             delivery_date=utcnow().date() + timedelta(days=1),
-            placed_at=utcnow() - timedelta(minutes=15),
+            placed_at=utcnow() - timedelta(minutes=30),
         )
         order2 = Order(
             order_number=Order.generate_order_number(),
@@ -1426,40 +1571,122 @@ def test_admin_triage_page_renders_pending_order_groups(admin_client):
             phone="9999999999",
             delivery_slot="09:00 - 11:00",
             delivery_date=utcnow().date() + timedelta(days=1),
-            placed_at=utcnow(),
+            placed_at=utcnow() - timedelta(minutes=20),
         )
-        db.session.add_all([order1, order2])
+        order3 = Order(
+            order_number=Order.generate_order_number(),
+            user_id=customer.id,
+            status="PLACED",
+            subtotal=200,
+            total=200,
+            address_line1="12 Test Street",
+            city="Coimbatore",
+            pincode="641002",
+            phone="9999999999",
+            delivery_slot="09:00 - 11:00",
+            delivery_date=utcnow().date() + timedelta(days=1),
+            placed_at=utcnow() - timedelta(minutes=10),
+        )
+        db.session.add_all([order1, order2, order3])
         db.session.flush()
 
         db.session.add_all(
             [
                 OrderItem(
                     order_id=order1.id,
-                    product_id=product.id,
-                    product_name=product.name,
-                    quantity=2,
-                    unit_price=Decimal("100"),
+                    product_id=ready_product.id,
+                    product_name=ready_product.name,
+                    quantity=1,
+                    unit_price=Decimal("200"),
                     subtotal=Decimal("200"),
                 ),
                 OrderItem(
                     order_id=order2.id,
-                    product_id=product.id,
-                    product_name=product.name,
-                    quantity=3,
-                    unit_price=Decimal("100"),
-                    subtotal=Decimal("300"),
+                    product_id=restock_product.id,
+                    product_name=restock_product.name,
+                    quantity=1,
+                    unit_price=Decimal("200"),
+                    subtotal=Decimal("200"),
+                ),
+                OrderItem(
+                    order_id=order3.id,
+                    product_id=blocked_product.id,
+                    product_name=blocked_product.name,
+                    quantity=1,
+                    unit_price=Decimal("200"),
+                    subtotal=Decimal("200"),
                 ),
             ]
         )
         db.session.commit()
+        order1_id = order1.id
 
     response = admin_client.get("/admin/triage")
     assert response.status_code == 200
     assert b"Smart Triage" in response.data
-    assert (
-        b"Fulfillable now" in response.data
-        or b"fulfillable now" in response.data.lower()
+    html = response.data.decode()
+    assert 'data-live-refresh="20000"' in html
+    assert html.count("Production Queue") == 1
+    assert "Queue snapshot" not in html
+    assert "Suggested queue" not in html
+    assert "Pending Orders" in html
+    assert "Ready Now" in html
+    assert "Needs Restock" in html
+    assert "Blocked" in html
+    assert 'data-triage-count="pending"' in html
+    assert 'data-triage-count="ready"' in html
+    assert 'data-triage-count="restock"' in html
+    assert 'data-triage-count="blocked"' in html
+    assert '<strong>3</strong>' in html
+    assert html.count('<strong>1</strong>') >= 3
+    assert "fulfillable_now" not in html
+    assert "fulfillable_with_restock" not in html
+    assert "TRIAGE_CREAM short by 0.75 kg" in html
+    assert "TRIAGE_CHOCOLATE short by 0.75 kg" in html
+    assert "Manage Raw Materials" in html
+    assert 'href="/admin/raw-materials"' in html
+    assert f'href="/admin/orders/{order1_id}"' in html
+
+    fragment_response = admin_client.get(
+        "/admin/triage",
+        headers={
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "application/json",
+        },
     )
+    assert fragment_response.status_code == 200
+    assert fragment_response.is_json
+    fragment = fragment_response.json["fragments"]["#admin-triage-live"]
+    assert "Pending Orders" in fragment
+    assert "Production Queue" in fragment
+    assert "Ready Now" in fragment
+    assert "Needs Restock" in fragment
+    assert "Blocked" in fragment
+    assert 'data-triage-count="pending"' in fragment
+    assert "fulfillable_now" not in fragment
+    assert "fulfillable_with_restock" not in fragment
+    assert "TRIAGE_CREAM short by 0.75 kg" in fragment
+
+
+def test_admin_triage_page_shows_all_caught_up_empty_state(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    with admin_client.application.app_context():
+        Order.query.filter(Order.status.in_(["PLACED", "PREPARING"])).update(
+            {"status": "DELIVERED"},
+            synchronize_session=False,
+        )
+        db.session.commit()
+
+    response = admin_client.get("/admin/triage")
+
+    assert response.status_code == 200
+    html = response.data.decode()
+    assert "Pending Orders" in html
+    assert "All caught up" in html
+    assert "No pending orders require triage right now." in html
+    assert "Production Queue" not in html
 
 
 def test_admin_loyalty_page_renders_config(admin_client):
@@ -1568,6 +1795,7 @@ def test_inventory_page_shows_product_sales_materials_and_vendor_details(admin_c
         product = Product(
             name="Inventory Almond Tart",
             base_price=Decimal("250"),
+            image_url="/static/uploads/products/inventory-almond-tart.png",
             is_active=True,
         )
         db.session.add_all([branch, material, product])
@@ -1651,19 +1879,36 @@ def test_inventory_page_shows_product_sales_materials_and_vendor_details(admin_c
     assert response.status_code == 200
     assert b"Product Inventory" in response.data
     assert b"Raw Material Inventory" in response.data
+    assert b"Full Material Manager" not in response.data
     assert b"Inventory Almond Tart" in response.data
+    assert b'class="inventory-product-row"' in response.data
+    assert b'data-inventory-dashboard' in response.data
+    assert b'data-inventory-search' in response.data
+    assert b'data-inventory-status-filter' in response.data
+    assert b'data-inventory-stock-filter' in response.data
+    assert b'data-inventory-sort' in response.data
+    assert b'placeholder="Search products..."' in response.data
+    assert b'src="/static/uploads/products/inventory-almond-tart.png"' in response.data
+    assert b'alt="Inventory Almond Tart"' in response.data
+    assert b"data-fallback-src=" in response.data
+    assert b"Stock" in response.data
+    assert b"Variants" in response.data
+    assert b"Month Sold" in response.data
     assert b"Town Center Branch" in response.data
     assert b"Day" in response.data
     assert b"Week" in response.data
     assert b"Month" in response.data
     assert b"Year" in response.data
+    assert b'action="/admin/inventory/update"' in response.data
+    assert b'name="expected_version"' in response.data
+    assert b'href="/admin/inventory"' in response.data
+    assert b'href="/admin/raw-materials"' in response.data
 
-    material_response = admin_client.get("/admin/inventory?view=materials")
+    material_response = admin_client.get("/admin/raw-materials")
     assert material_response.status_code == 200
-    assert b"Raw Material Inventory" in material_response.data
+    assert b"Raw Materials" in material_response.data
     assert b"Inventory Almond Flour" in material_response.data
     assert b"Almond Vendor Co" in material_response.data
-    assert b"Last Material Received" in material_response.data
 
 
 def test_reverse_geocode_api_validates_coordinates(client):

@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from clock import utcnow
 from .base import db
@@ -8,10 +9,22 @@ class Message(db.Model):
     sender_id   = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     receiver_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     order_id    = db.Column(db.Integer, db.ForeignKey('orders.id'))
+    message_type = db.Column(db.String(40), default='text', nullable=False)
+    metadata_json = db.Column(db.Text)
     content     = db.Column(db.Text, nullable=False)
     is_read     = db.Column(db.Boolean, default=False)
     sent_at     = db.Column(db.DateTime, default=utcnow)
     receiver    = db.relationship('User', foreign_keys=[receiver_id])
+
+    @property
+    def metadata_payload(self):
+        if not self.metadata_json:
+            return {}
+        try:
+            payload = json.loads(self.metadata_json)
+        except (TypeError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
 
 
 class Notification(db.Model):

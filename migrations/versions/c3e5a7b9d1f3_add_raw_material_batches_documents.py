@@ -72,29 +72,6 @@ def upgrade():
         batch_op.create_index("idx_raw_material_category", ["category"])
         batch_op.create_index("idx_raw_material_supplier", ["preferred_supplier_id"])
 
-    with op.batch_alter_table("stock_movements") as batch_op:
-        batch_op.add_column(sa.Column("notes", sa.Text(), nullable=True))
-        batch_op.add_column(
-            sa.Column("reference_purchase_order_id", sa.Integer(), nullable=True)
-        )
-        batch_op.add_column(
-            sa.Column("reference_batch_id", sa.Integer(), nullable=True)
-        )
-        batch_op.create_foreign_key(
-            "fk_stock_movements_po",
-            "purchase_orders",
-            ["reference_purchase_order_id"],
-            ["id"],
-        )
-        batch_op.create_foreign_key(
-            "fk_stock_movements_batch",
-            "material_batches",
-            ["reference_batch_id"],
-            ["id"],
-        )
-        batch_op.create_index("idx_stock_movement_po", ["reference_purchase_order_id"])
-        batch_op.create_index("idx_stock_movement_batch", ["reference_batch_id"])
-
     op.create_table(
         "material_batches",
         sa.Column("id", sa.Integer(), nullable=False),
@@ -127,6 +104,29 @@ def upgrade():
     )
     op.create_index("idx_material_batch_expiry", "material_batches", ["expiry_date"])
     op.create_index("idx_material_batch_po", "material_batches", ["purchase_order_id"])
+
+    with op.batch_alter_table("stock_movements") as batch_op:
+        batch_op.add_column(sa.Column("notes", sa.Text(), nullable=True))
+        batch_op.add_column(
+            sa.Column("reference_purchase_order_id", sa.Integer(), nullable=True)
+        )
+        batch_op.add_column(
+            sa.Column("reference_batch_id", sa.Integer(), nullable=True)
+        )
+        batch_op.create_foreign_key(
+            "fk_stock_movements_po",
+            "purchase_orders",
+            ["reference_purchase_order_id"],
+            ["id"],
+        )
+        batch_op.create_foreign_key(
+            "fk_stock_movements_batch",
+            "material_batches",
+            ["reference_batch_id"],
+            ["id"],
+        )
+        batch_op.create_index("idx_stock_movement_po", ["reference_purchase_order_id"])
+        batch_op.create_index("idx_stock_movement_batch", ["reference_batch_id"])
 
     op.create_table(
         "material_documents",

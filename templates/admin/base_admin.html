@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="SweetCrumbs admin — catalogue, orders, and analytics.">
-  <meta name="theme-color" content="#16324f">
+  <meta name="theme-color" content="#F7F0E6">
   <meta name="robots" content="noindex, nofollow">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <link rel="manifest" href="{{ url_for('admin_manifest') }}">
@@ -32,23 +32,26 @@
     .tier-bronze { color:#8D6748; font-weight:700; }
   </style>
 </head>
-<body data-page-role="admin" data-pwa-scope="admin" data-service-worker-url="{{ url_for('admin_service_worker') }}">
+<body data-page-role="admin" data-admin-area="{{ 'kitchen' if request.endpoint == 'admin.kitchen_preparation' else 'admin' }}" data-pwa-scope="admin" data-service-worker-url="{{ url_for('admin_service_worker') }}">
 
 <nav class="navbar navbar--ops navbar--admin">
   <div class="flex items-center gap-2">
     <button class="hamburger admin-menu-toggle" style="display:flex" aria-label="Toggle sidebar">
       <span></span><span></span><span></span>
     </button>
-    <a href="{{ url_for(admin_start_endpoint) }}" class="navbar-brand">
-      Sweet<span>Crumbs</span>
+    <a href="{{ url_for(admin_start_endpoint) }}" class="navbar-brand admin-brand">
+      <img src="{{ url_for('static', filename='icons/bakery-app.svg') }}" alt="" class="admin-brand-mark">
+      <span class="admin-brand-copy">Sweet<span>Crumbs</span><small>Bakery</small></span>
       <span class="navbar-portal-tag">{{ 'Order Screen' if is_order_screen_user else 'Admin' }}</span>
     </a>
   </div>
   <div class="flex items-center gap-2 admin-toolbar-meta">
     <a href="{{ portal_urls.customer }}" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">View Site ↗</a>
-    <span class="badge badge-brown">Operations Console</span>
+    <span class="badge badge-brown operations-console-badge">Operations Console</span>
     <span class="admin-toolbar-user">{{ current_user.name }}</span>
-    <a href="{{ url_for('auth.logout') }}" class="btn btn-outline btn-sm">Logout</a>
+    <span class="admin-avatar" aria-hidden="true">{{ (current_user.name or 'A')[:1]|upper }}</span>
+    <span class="admin-user-caret" aria-hidden="true">⌄</span>
+    <a href="{{ url_for('auth.logout') }}" class="btn btn-outline btn-sm admin-logout-link">Logout</a>
   </div>
 </nav>
 
@@ -66,8 +69,9 @@
 </div>
 
 <div class="admin-layout">
+  <button type="button" class="admin-sidebar-overlay" data-admin-sidebar-overlay aria-label="Close navigation"></button>
   <aside class="admin-sidebar" id="admin-sidebar">
-    <div class="admin-sidebar-brand">Admin Console</div>
+    {% include 'includes/_sidebar_brand.html' %}
     <ul class="admin-nav">
       {% if not is_order_screen_user %}
       <li class="section-label">Overview</li>
@@ -225,12 +229,17 @@
       {% endif %}
       {% endif %}
     </ul>
+    <div class="admin-sidebar-footer">
+      <span class="admin-sidebar-footer-icon" aria-hidden="true">✦</span>
+      <div><strong>Freshly baked</strong><span>happiness, delivered daily.</span></div>
+    </div>
   </aside>
   <main class="admin-main" id="admin-main" tabindex="-1" aria-live="polite">{% block content %}{% endblock %}</main>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
+<script src="{{ url_for('static', filename='js/admin_live.js') }}"></script>
 <script src="{{ url_for('static', filename='js/main.js') }}"></script>
 
 <script>

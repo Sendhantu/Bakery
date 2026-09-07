@@ -1089,6 +1089,9 @@ def create_app(config_name="default", portal_role=None):
     register_context_processors(app)
     with app.app_context():
         register_sqlalchemy_observers(app)
+        from services.audit_service import register_audit_immutability_guards
+
+        register_audit_immutability_guards()
     if app.config.get("AUTO_INIT_DB"):
         initialize_database(app, seed=app.config.get("SHOW_DEMO_ACCOUNTS", False))
     elif should_prepare_local_sqlite_database(app):

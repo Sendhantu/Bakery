@@ -12,6 +12,7 @@ app = create_app(config_name, portal_role='admin')
 
 
 if __name__ == '__main__':
+
     socketio.run(
         app,
         debug=config_name != 'production',

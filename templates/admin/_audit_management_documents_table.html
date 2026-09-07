@@ -1,0 +1,42 @@
+<div id="audit-documents-table" class="table-wrap audit-management-table audit-live-region">
+  <table>
+    <thead>
+      <tr>
+        <th>Document</th>
+        <th>Requirement</th>
+        <th>Status</th>
+        <th>Visibility</th>
+        <th>Uploaded</th>
+        <th>Access</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for document in documents %}
+      <tr>
+        <td>
+          <strong>{{ document.title }}</strong>
+          <div class="text-muted text-sm">{{ document.category }}{% if document.period_label %} - {{ document.period_label }}{% endif %}</div>
+          <div class="text-muted text-sm">{{ document.original_filename }}</div>
+        </td>
+        <td>{% if document.requirement %}<a href="{{ url_for('admin.audit_requirement_detail', requirement_id=document.requirement.id) }}">{{ document.requirement.requirement_uid }}</a>{% else %}General{% endif %}</td>
+        <td><span class="audit-status-badge status-{{ document.status|lower|replace('_', '-') }}">{{ document.status.replace('_', ' ').title() }}</span></td>
+        <td>{{ document.visibility.replace('_', ' ').title() }}</td>
+        <td>{{ document.uploaded_at.strftime('%d %b %Y') }}<div class="text-muted text-sm">{{ document.uploader.name if document.uploader else 'Unknown' }}</div></td>
+        <td>{{ 'Visible' if document.is_auditor_visible else 'Hidden' }}</td>
+        <td class="audit-action-stack">
+          <a class="btn btn-outline btn-sm" href="{{ url_for('admin.download_audit_document_admin', document_id=document.id) }}">Download</a>
+          {% if document.status != 'PUBLISHED' %}
+          <form method="post" action="{{ url_for('admin.publish_audit_document', document_id=document.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary btn-sm">Publish</button></form>
+          {% endif %}
+          {% if document.status != 'ARCHIVED' %}
+          <form method="post" action="{{ url_for('admin.archive_audit_document', document_id=document.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline btn-sm">Archive</button></form>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="text-center text-muted">No audit documents have been uploaded for this view.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

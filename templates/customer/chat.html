@@ -22,7 +22,7 @@
       <div data-support-message-id="{{ msg.id }}">
         <div class="msg-bubble {% if msg.sender_id == current_user.id %}sent{% else %}received{% endif %}">
           {% if msg.sender_id != current_user.id %}<div class="support-message-author">{{ msg.sender.name if msg.sender else 'Support' }}</div>{% endif %}
-          {{ msg.content }}
+          {% include 'includes/_support_message_body.html' %}
           <div class="msg-time">{{ msg.sent_at.strftime('%I:%M %p') }}</div>
         </div>
       </div>

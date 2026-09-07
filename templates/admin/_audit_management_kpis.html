@@ -1,0 +1,32 @@
+<section id="audit-live-kpis" class="audit-live-region">
+  <div class="audit-primary-kpis">
+    {% for label, value, section_key, status_filter, description in overview_cards %}
+    <a class="audit-kpi-card" href="{{ url_for('admin.audit_management', section=section_key, status=status_filter, **audit_base_args) }}">
+      <span>{{ label }}</span>
+      <strong data-audit-kpi-value>{{ value }}</strong>
+      <small>{{ description }}</small>
+    </a>
+    {% endfor %}
+  </div>
+
+  <section class="audit-document-strip" aria-label="Document statistics">
+    <div>
+      <span>Documents</span>
+      <strong>Selected year library</strong>
+    </div>
+    <dl>
+      <div>
+        <dt>Published</dt>
+        <dd>{{ published_documents_count }}</dd>
+      </div>
+      <div>
+        <dt>Draft</dt>
+        <dd>{{ draft_documents_count }}</dd>
+      </div>
+      <div>
+        <dt>Uploaded</dt>
+        <dd>{{ uploaded_documents_count }}</dd>
+      </div>
+    </dl>
+  </section>
+</section>

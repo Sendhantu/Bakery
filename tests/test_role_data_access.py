@@ -212,7 +212,7 @@ def test_branch_inventory_and_delivery_cash_are_scoped(admin_client):
 
     inventory_response = admin_client.get("/admin/inventory")
     assert inventory_response.status_code == 200
-    material_inventory_response = admin_client.get("/admin/inventory?view=materials")
+    material_inventory_response = admin_client.get("/admin/raw-materials")
     assert material_inventory_response.status_code == 200
     assert b"RBAC Branch A Flour" in material_inventory_response.data
     assert b"RBAC Branch B Flour" not in material_inventory_response.data

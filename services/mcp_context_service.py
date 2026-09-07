@@ -68,6 +68,30 @@ class BakeryMCPContextService:
             "catalog.checkout_addons",
         ]
 
+    def assert_customer_scope(self, requested_user_id, authenticated_user_id, *, tool_name=""):
+        if requested_user_id is None or authenticated_user_id is None:
+            return True
+        if int(requested_user_id) == int(authenticated_user_id):
+            return True
+        try:
+            from bootstrap import get_container
+            from services.security_event_catalog import AI_CROSS_CUSTOMER_ACCESS_DENIED
+
+            get_container().security_service.record_event(
+                AI_CROSS_CUSTOMER_ACCESS_DENIED,
+                severity="high",
+                user_id=int(authenticated_user_id),
+                actor_id=int(authenticated_user_id),
+                entity_type="User",
+                entity_id=int(requested_user_id),
+                outcome="denied",
+                reason="cross_customer_context_blocked",
+                details={"tool": tool_name or "customer_context"},
+            )
+        except Exception:
+            pass
+        return False
+
     def record_customer_activity(
         self,
         *,

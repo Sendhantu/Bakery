@@ -33,9 +33,9 @@
 </div>
 {% endif %}
 
-<div class="card raw-material-filter-card" style="margin-bottom:1.5rem">
-  <div class="card-header">Search &amp; Filter</div>
-  <div class="card-body">
+<div class="card raw-material-filter-card">
+  <div class="card-header raw-material-filter-header">Search &amp; Filter</div>
+  <div class="card-body raw-material-filter-body">
     <form method="GET" action="{{ url_for('admin.raw_materials') }}" class="raw-material-filter-grid">
       <div class="form-group">
         <label class="form-label" for="rm-search">Search</label>
@@ -201,11 +201,11 @@
           <th class="col-material">Raw Material</th>
           <th>Category</th>
           <th>Unit</th>
-          <th class="num">Current Stock</th>
+          <th class="num">Current Stock / Available</th>
           <th class="num">Cost</th>
           <th>Supplier</th>
-          <th>Status</th>
-          <th>Expiry</th>
+          <th class="status">Status</th>
+          <th class="status">Expiry</th>
           <th>Last Purchase</th>
           <th class="actions">Actions</th>
         </tr>
@@ -218,14 +218,22 @@
             {% if material.sku %}<div class="text-muted text-sm">{{ material.sku }}</div>{% endif %}
           </td>
           <td>{{ material.category or '—' }}</td>
-          <td>{{ material.unit }}</td>
-          <td class="num">
-            <strong>{{ material.usable_quantity }}</strong>
-            {% if material.reserved_quantity %}<div class="text-muted text-sm">{{ material.reserved_quantity }} reserved</div>{% endif %}
+          <td class="raw-material-unit">{{ material.unit }}</td>
+          <td class="num raw-material-stock-cell">
+            <strong>{{ material.stock }} {{ material.unit }}</strong>
+            <span>{{ material.usable_quantity }} available</span>
+            {% if material.reserved_quantity %}<span>{{ material.reserved_quantity }} reserved</span>{% endif %}
+            {% if material.stock_status == 'out_of_stock' %}
+            <span class="badge badge-red">Out of Stock</span>
+            {% elif material.stock_status == 'low_stock' %}
+            <span class="badge badge-orange">Low Stock</span>
+            {% else %}
+            <span class="badge badge-green">In Stock</span>
+            {% endif %}
           </td>
           <td class="num">₹{{ material.cost_per_unit or 0 }}</td>
           <td>{{ material.preferred_supplier.name if material.preferred_supplier else material.supplier or '—' }}</td>
-          <td>
+          <td class="status">
         {% if material.stock_status == 'out_of_stock' %}
         <span class="badge badge-red">Out of Stock</span>
         {% elif material.stock_status == 'low_stock' %}
@@ -240,7 +248,7 @@
         <span class="badge badge-brown">Paused</span>
         {% endif %}
           </td>
-          <td>
+          <td class="status">
         {% if material.expiry_summary and material.expiry_summary.status == 'expired' %}
         <span class="badge badge-red">Expired</span>
         {% elif material.expiry_summary and material.expiry_summary.status == 'expiring_soon' %}

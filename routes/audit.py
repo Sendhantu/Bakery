@@ -167,6 +167,31 @@ def is_admin_preview():
     return current_user.is_authenticated and has_role(current_user, "admin", "super_admin")
 
 
+def _record_audit_access_denied(reason="audit_portal_denied"):
+    try:
+        from bootstrap import get_container
+        from services.security_event_catalog import AUTHZ_DENIED, PRIVATE_DOCUMENT_ACCESS_DENIED
+
+        event_type = (
+            PRIVATE_DOCUMENT_ACCESS_DENIED
+            if "document" in (request.endpoint or "")
+            else AUTHZ_DENIED
+        )
+        get_container().security_service.record_event(
+            event_type,
+            severity="warning",
+            actor_id=current_user.id if current_user.is_authenticated else None,
+            entity_type="AuditRoute",
+            entity_id=request.endpoint or request.path,
+            outcome="denied",
+            reason=reason,
+            details={"path": request.path, "method": request.method},
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
 @audit_bp.before_request
 def enforce_audit_access():
     if not current_user.is_authenticated:
@@ -175,14 +200,17 @@ def enforce_audit_access():
 
     if has_role(current_user, "auditor"):
         if request.method not in SAFE_METHODS and request.endpoint not in AUDITOR_WRITE_ENDPOINTS:
+            _record_audit_access_denied(reason="auditor_write_denied")
             abort(403)
         return None
 
     if is_admin_preview():
         if request.method not in SAFE_METHODS:
+            _record_audit_access_denied(reason="audit_preview_write_denied")
             abort(403)
         return None
 
+    _record_audit_access_denied(reason="audit_portal_denied")
     abort(403)
 
 
