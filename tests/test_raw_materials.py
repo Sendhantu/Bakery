@@ -15,6 +15,7 @@ from models import (
     RawMaterial,
     StockMovement,
     Vendor,
+    VendorProduct,
     db,
 )
 
@@ -126,6 +127,11 @@ def test_raw_materials_list_renders_with_summary_cards_and_filters(admin_client)
     assert b"Expiring Soon" in response.data
     assert b"Inventory Value" in response.data
     assert b"Low Stock Sugar" in response.data
+    assert b"Current Stock / Available" in response.data
+    assert b"available" in response.data
+    assert b"In Stock" in response.data
+    assert b"Low Stock" in response.data
+    assert b"Out of Stock" in response.data
 
     low_response = admin_client.get("/admin/raw-materials?status=low_stock")
     assert low_response.status_code == 200
@@ -292,6 +298,103 @@ def test_raw_material_detail_orders_review_history_before_management(admin_clien
     assert response.data.index(b"Documents &amp; Attachments") < response.data.index(
         b"Inventory Management"
     )
+
+
+def test_raw_material_detail_segmented_sections_vendor_and_latest_updates(admin_client):
+    create_admin_user(admin_client.application, "manager-segmented@bakery.com", "manager")
+    sign_in(admin_client, "manager-segmented@bakery.com", "AdminTier1")
+    with admin_client.application.app_context():
+        material = create_material(
+            db.session,
+            name="Segmented Vendor Flour",
+            stock=Decimal("4"),
+            reorder=Decimal("20"),
+        )
+        vendor = Vendor(
+            name="Segmented Supplier",
+            contact_person="Nila",
+            phone="9999991111",
+            email="nila@example.com",
+            address="12 Market Road",
+            payment_terms="Net 15",
+            gstin="29ABCDE1234F1Z5",
+            pan="ABCDE1234F",
+            is_active=True,
+        )
+        db.session.add(vendor)
+        db.session.flush()
+        material.preferred_supplier_id = vendor.id
+        older = StockMovement(
+            raw_material_id=material.id,
+            change_amount=Decimal("-1"),
+            stock_after=Decimal("4"),
+            reason="usage",
+            notes="Older production use",
+            created_at=utcnow() - timedelta(days=1),
+        )
+        db.session.add(older)
+        db.session.commit()
+        po_vendor, po = create_received_po(
+            db.session,
+            material,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("42"),
+        )
+        material.preferred_supplier_id = vendor.id
+        db.session.add(
+            VendorProduct(
+                vendor_id=vendor.id,
+                raw_material_id=material.id,
+                typical_unit_cost=Decimal("41"),
+                last_unit_cost=Decimal("42"),
+            )
+        )
+        db.session.commit()
+        material_id = material.id
+
+    response = admin_client.get(f"/admin/raw-materials/{material_id}")
+
+    assert response.status_code == 200
+    html = response.data.decode()
+    for label in [
+        "Summary",
+        "Details",
+        "Batches",
+        "Purchases",
+        "Stock Updates",
+        "Documents",
+        "Vendor Details",
+        "Management",
+    ]:
+        assert label in html
+    assert 'data-segmented-control' in html
+    assert 'data-segment-tab="vendor"' in html
+    assert 'role="tabpanel"' in html
+    assert "Latest Stock Update" in html
+    assert "Purchase Received" in html
+    assert "Older production use" in html
+    assert html.index("Purchase Received") < html.index("Older production use")
+    assert "Segmented Supplier" in html
+    assert "Nila" in html
+    assert "nila@example.com" in html
+    assert "29ABCDE1234F1Z5" in html
+    assert "Recent Vendors / Purchase Sources" in html
+    assert "Reorder recommended" in html
+    assert "Record Stock Change" in html
+
+
+def test_raw_material_detail_empty_updates_and_vendor_state(admin_client):
+    create_admin_user(admin_client.application, "manager-empty-vendor@bakery.com", "manager")
+    sign_in(admin_client, "manager-empty-vendor@bakery.com", "AdminTier1")
+    with admin_client.application.app_context():
+        material = create_material(db.session, name="No Vendor Flour")
+        material_id = material.id
+
+    response = admin_client.get(f"/admin/raw-materials/{material_id}")
+
+    assert response.status_code == 200
+    assert b"No stock updates recorded yet." in response.data
+    assert b"No vendor linked to this raw material." in response.data
 
 
 def test_staff_cannot_edit_details_or_toggle(admin_client):

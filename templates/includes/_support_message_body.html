@@ -1,0 +1,36 @@
+{% set support_payload = msg.metadata_payload if msg.message_type == 'product_recommendations' else {} %}
+{% if msg.message_type == 'product_recommendations' and support_payload.get('products') %}
+  <div class="support-product-message">
+    <div class="support-product-copy">{{ msg.content }}</div>
+    {% if support_payload.get('order') %}
+      {% set support_order = support_payload.get('order') %}
+      <div class="support-order-chip">Order {{ support_order.order_number }} · {{ support_order.status }}</div>
+    {% endif %}
+    <div class="support-product-grid">
+      {% for product in support_payload.get('products', []) %}
+      <article class="support-product-card">
+        <img src="{{ product.image }}" alt="{{ product.name }}" loading="lazy">
+        <div>
+          <strong>{{ product.name }}</strong>
+          <span>{{ product.variant }} · ₹{{ product.price }}</span>
+        </div>
+        {% if current_user.role == 'customer' %}
+        <div class="support-product-actions">
+          <a class="btn btn-outline btn-sm" href="{{ product.detail_url }}">View</a>
+          <form method="POST" action="{{ product.cart_url }}">
+            <input type="hidden" name="product_id" value="{{ product.product_id }}">
+            <input type="hidden" name="variant_id" value="{{ product.variant_id }}">
+            <input type="hidden" name="quantity" value="1">
+            <button type="submit" class="btn btn-primary btn-sm">Add</button>
+          </form>
+        </div>
+        {% else %}
+        <a class="btn btn-outline btn-sm" href="{{ product.detail_url }}" target="_blank" rel="noopener">Preview</a>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+  </div>
+{% else %}
+  {{ msg.content }}
+{% endif %}

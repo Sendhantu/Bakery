@@ -734,6 +734,23 @@ class InventoryService:
                 branch_id=material.branch_id,
                 change_summary=f"Stock adjusted for {material.name} ({movement.reason})",
             )
+            if (movement.reason or "") == "correction":
+                from services.security_event_catalog import INVENTORY_MANUAL_ADJUSTMENT
+
+                get_container().security_service.record_event(
+                    INVENTORY_MANUAL_ADJUSTMENT,
+                    severity="info",
+                    actor_id=actor_id,
+                    branch_id=material.branch_id,
+                    entity_type="RawMaterial",
+                    entity_id=material.id,
+                    outcome="adjusted",
+                    reason="manual_correction",
+                    details={
+                        "movement_id": movement.id,
+                        "change_amount": float(movement.change_amount or 0),
+                    },
+                )
         except Exception:
             pass
 

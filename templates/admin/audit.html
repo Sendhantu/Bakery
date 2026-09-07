@@ -1,13 +1,40 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Audit Trail — Admin{% endblock %}
 {% block content %}
+<div class="card mb-3">
+  <div class="card-header">Filter Audit Trail</div>
+  <form method="get" class="form-grid" style="padding:1rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.75rem;align-items:end">
+    <label>Actor
+      <select name="actor_id">
+        <option value="">All</option>
+        {% for user in actors %}
+        <option value="{{ user.id }}" {% if selected_actor_id == user.id %}selected{% endif %}>{{ user.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Action
+      <select name="action">
+        <option value="">All</option>
+        {% for action_name in actions %}
+        <option value="{{ action_name }}" {% if selected_action == action_name %}selected{% endif %}>{{ action_name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Entity type<input type="text" name="entity_type" value="{{ selected_entity_type }}" placeholder="Order"></label>
+    <label>Entity ID<input type="text" name="entity_id" value="{{ selected_entity_id }}"></label>
+    <label>Start date<input type="date" name="start_date" value="{{ start_date }}"></label>
+    <label>End date<input type="date" name="end_date" value="{{ end_date }}"></label>
+    <button type="submit" class="btn btn-primary">Apply</button>
+  </form>
+</div>
+
 <div class="card">
-  <div class="card-header">Immutable Audit Trail</div>
+  <div class="card-header">Immutable Audit Trail ({{ logs_page.total }} total)</div>
   <div class="table-wrap">
     <table>
       <thead><tr><th>When</th><th>Action</th><th>Entity</th><th>Actor</th><th>Summary</th></tr></thead>
       <tbody>
-        {% for log in logs %}
+        {% for log in logs_page.items %}
         <tr>
           <td>{{ log.created_at.strftime('%d %b %Y %H:%M') }}</td>
           <td>{{ log.action }}</td>
@@ -21,6 +48,17 @@
       </tbody>
     </table>
   </div>
+  {% if logs_page.pages > 1 %}
+  <div class="flex gap-2 justify-end" style="padding:0.75rem 1rem">
+    {% if logs_page.has_prev %}
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('admin.audit', page=logs_page.prev_num, actor_id=selected_actor_id, action=selected_action, entity_type=selected_entity_type, entity_id=selected_entity_id, start_date=start_date, end_date=end_date) }}">Previous</a>
+    {% endif %}
+    <span class="text-muted text-sm" style="align-self:center">Page {{ logs_page.page }} of {{ logs_page.pages }}</span>
+    {% if logs_page.has_next %}
+    <a class="btn btn-secondary btn-sm" href="{{ url_for('admin.audit', page=logs_page.next_num, actor_id=selected_actor_id, action=selected_action, entity_type=selected_entity_type, entity_id=selected_entity_id, start_date=start_date, end_date=end_date) }}">Next</a>
+    {% endif %}
+  </div>
+  {% endif %}
 </div>
 <div class="page-grid page-grid-sidebar mt-3">
   <section class="card">

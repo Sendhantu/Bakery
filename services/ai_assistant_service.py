@@ -159,6 +159,20 @@ Customer request:
 
     def answer_customer_request(self, user_id, customer_request, *, limit=None, history=None):
         limit = int(limit or self.config.get("AI_CONTEXT_PRODUCT_LIMIT") or 8)
+        if not self.context_service.assert_customer_scope(
+            user_id,
+            user_id,
+            tool_name="customer.assistant",
+        ):
+            return {
+                "ok": False,
+                "source": "denied",
+                "model": "authorization",
+                "message": "I can only help with your own account details.",
+                "products": [],
+                "checkout_addons": [],
+                "context_tools": [],
+            }
         context = self.context_service.safe_build_customer_context(
             user_id=user_id,
             query_text=customer_request,
@@ -167,6 +181,22 @@ Customer request:
         )
         prompt = self._prompt(customer_request, context, history=history)
         ai_text = self._generate_with_ollama(prompt)
+        if not ai_text:
+            try:
+                from bootstrap import get_container
+                from services.security_event_catalog import AI_PROVIDER_FALLBACK
+
+                get_container().security_service.record_event(
+                    AI_PROVIDER_FALLBACK,
+                    severity="info",
+                    user_id=user_id,
+                    actor_id=user_id,
+                    outcome="fallback",
+                    reason="ollama_unavailable",
+                    details={"tool": "customer.assistant"},
+                )
+            except Exception:
+                pass
         message = ai_text or self._fallback_answer(customer_request, context, history=history)
         return {
             "ok": True,
@@ -200,7 +230,6 @@ Customer request:
     def store_support_exchange(self, customer_id, customer_text, assistant_text):
         if (
             not customer_id
-            or not self.config.get("AI_SUPPORT_BOT_ENABLED", False)
             or not customer_text
             or not assistant_text
         ):
@@ -210,15 +239,45 @@ Customer request:
         customer_message = Message(
             sender_id=customer_id,
             receiver_id=bot.id,
+            message_type="ai_user",
             content=customer_text,
         )
         bot_message = Message(
             sender_id=bot.id,
             receiver_id=customer_id,
+            message_type="ai_assistant",
             content=assistant_text,
         )
         db.session.add_all([customer_message, bot_message])
         return [customer_message, bot_message]
+
+    def get_customer_ai_history(self, customer_id, limit=40):
+        if not customer_id:
+            return []
+        bot = User.query.filter_by(email=AI_SUPPORT_EMAIL).first()
+        if not bot:
+            return []
+        messages = (
+            Message.query.filter(
+                Message.message_type.in_(("ai_user", "ai_assistant")),
+                (
+                    ((Message.sender_id == customer_id) & (Message.receiver_id == bot.id))
+                    | ((Message.sender_id == bot.id) & (Message.receiver_id == customer_id))
+                ),
+            )
+            .order_by(Message.sent_at.desc(), Message.id.desc())
+            .limit(max(1, min(int(limit or 40), 100)))
+            .all()
+        )
+        messages.reverse()
+        return [
+            {
+                "role": "user" if message.message_type == "ai_user" else "assistant",
+                "content": message.content,
+                "sent_at": message.sent_at.isoformat() if message.sent_at else None,
+            }
+            for message in messages
+        ]
 
     def maybe_create_recommendation_notification(self, user_id, viewed_product):
         if (

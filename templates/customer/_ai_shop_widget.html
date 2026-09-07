@@ -6,10 +6,12 @@
      data-ai-endpoint="{{ url_for('customer.ai_recommend') }}"
      data-ai-surface="shop"
      data-ai-authenticated="{{ 'true' if current_user.is_authenticated else 'false' }}"
+     data-ai-user-id="{{ current_user.id if current_user.is_authenticated else 'guest' }}"
      data-ai-login-url="{{ ai_widget_login_url }}"
      data-ai-register-url="{{ ai_widget_register_url }}"
      data-ai-cart-url="{{ url_for('customer.add_to_cart') }}"
-     data-ai-detail-base="{{ url_for('customer.product_detail', product_id=0) }}">
+     data-ai-detail-base="{{ url_for('customer.product_detail', product_id=0) }}"
+     data-ai-history-endpoint="{{ url_for('customer.ai_history') }}">
   <button type="button" class="ai-shop-fab" data-ai-shop-toggle
           aria-label="Open AI shopping assistant"
           aria-haspopup="dialog"
@@ -27,8 +29,8 @@
       <div class="ai-shop-header-copy">
         <div class="ai-shop-header-title">SweetCrumbs AI Assistant</div>
         <div class="ai-shop-header-status"><span class="ai-shop-status-dot" aria-hidden="true"></span> Shop help</div>
-      </div>
-      <div class="ai-shop-header-actions">
+        </div>
+        <div class="ai-shop-header-actions">
         <button type="button" class="ai-shop-icon-btn" data-ai-shop-clear title="Clear chat" aria-label="Clear chat">🗑</button>
         <button type="button" class="ai-shop-icon-btn" data-ai-shop-minimize title="Minimize chat" aria-label="Minimize chat" aria-controls="ai-shop-panel">–</button>
         <button type="button" class="ai-shop-icon-btn" data-ai-shop-toggle title="Close chat" aria-label="Close chat" aria-controls="ai-shop-panel">✕</button>

@@ -2306,6 +2306,17 @@ def send_message():
     return redirect(url_for("customer.chat"))
 
 
+@customer_bp.route("/chat/ai/history", methods=["GET"])
+@login_required
+def ai_history():
+    if not can_use_customer_ai(current_user):
+        return jsonify({"ok": False, "code": "forbidden"}), 403
+    history = get_container().ai_assistant_service.get_customer_ai_history(
+        current_user.id
+    )
+    return jsonify({"ok": True, "history": history})
+
+
 @customer_bp.route("/chat/ai", methods=["POST"])
 @csrf.exempt
 def ai_recommend():
@@ -2349,7 +2360,12 @@ def ai_recommend():
             400,
         )
 
-    history = payload.get("history") or []
+    history = get_container().ai_assistant_service.get_customer_ai_history(
+        current_user.id
+    )
+    client_history = payload.get("history") or []
+    if not history and isinstance(client_history, list):
+        history = client_history
     if not isinstance(history, list):
         history = []
     history = [
@@ -2379,14 +2395,15 @@ def ai_recommend():
             limit=6,
             history=history,
         )
-        if has_role(current_user, "customer"):
-            messages = container.ai_assistant_service.store_support_exchange(
+        messages = (
+            container.ai_assistant_service.store_support_exchange(
                 current_user.id,
                 query,
                 result["message"],
             )
-        else:
-            messages = []
+            if has_role(current_user, "customer")
+            else []
+        )
         db.session.commit()
         for message in messages:
             emit_support_message(message, current_user.id)

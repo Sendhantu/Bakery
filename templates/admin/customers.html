@@ -1,37 +1,57 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Customers — Admin{% endblock %}
 {% block content %}
-<div class="flex justify-between items-center gap-2 flex-wrap" style="margin-bottom:1.5rem">
-  <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown)">👥 Customers</h1>
-  <form method="GET" action="{{ url_for('admin.customers') }}" class="admin-toolbar-search">
-    <input class="form-control" type="search" name="q" value="{{ search or '' }}" placeholder="Search by name or email">
-    <button type="submit" class="btn btn-outline btn-sm">Search</button>
+<div class="customers-page">
+  <header class="customers-header">
+    <div>
+      <span class="portal-auth-kicker">Customer management</span>
+      <h1>Customers</h1>
+      <p>Manage your bakery customers, orders and relationships.</p>
+    </div>
+    <div class="customers-header-actions">
+      <button type="button" class="btn btn-primary btn-sm" disabled title="Customer creation is not enabled in the existing workflow">+ Add Customer</button>
+      <button type="button" class="btn btn-outline btn-sm" disabled title="Export is not enabled in the existing workflow">Export</button>
+    </div>
+  </header>
+  <form method="GET" action="{{ url_for('admin.customers') }}" class="customers-search">
+    <label for="customer-search">Search customers</label>
+    <div><input id="customer-search" class="form-control" type="search" name="q" value="{{ search or '' }}" placeholder="Search by name, email or phone"><button type="submit" class="btn btn-primary btn-sm">Search</button></div>
   </form>
+  <section class="customer-summary-grid">
+    <div class="customer-summary-card"><span>Total Customers</span><strong>{{ customer_total }}</strong></div>
+    <div class="customer-summary-card is-success"><span>Active Customers</span><strong>{{ active_customer_count }}</strong></div>
+    <div class="customer-summary-card is-accent"><span>New This Month</span><strong>{{ new_customer_count }}</strong></div>
+    <div class="customer-summary-card is-info"><span>Repeat Customers</span><strong>{{ repeat_customer_count }}</strong></div>
+  </section>
+  <div class="customer-filter-bar" role="group" aria-label="Customer filters">
+    <button type="button" class="customer-filter is-active">All Customers</button>
+    <button type="button" class="customer-filter">Active</button>
+    <button type="button" class="customer-filter">Inactive</button>
+    <button type="button" class="customer-filter">New</button>
+    <button type="button" class="customer-filter">Repeat</button>
+  </div>
 </div>
 <div class="card">
   <div class="table-wrap">
-    <table>
-      <thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Risk</th><th>Account</th><th>Joined</th><th>Orders</th><th>Action</th></tr></thead>
+    <table class="customers-table">
+      <thead><tr><th>Customer</th><th>Contact</th><th>Orders</th><th>Total Spent</th><th>Last Order</th><th>Customer Type</th><th>Account</th><th>Action</th></tr></thead>
       <tbody>
         {% for u in users %}
         {% set profile = risk_profiles.get(u.id) %}
+        {% set stats = u.customer_stats %}
         <tr>
-          <td style="font-weight:600">{{ u.name }}</td>
-          <td>{{ u.email }}</td>
-          <td>{{ u.phone or '—' }}</td>
+          <td class="customer-identity"><span class="customer-avatar">{{ u.name[:2]|upper }}</span><div><strong>{{ u.name }}</strong><small>{{ u.email }}</small></div></td>
+          <td class="customer-contact">{{ u.phone or '—' }}</td>
+          <td><strong>{{ stats.count }}</strong></td>
+          <td>₹{{ '%.2f'|format(stats.spent or 0) }}</td>
+          <td>{{ stats.last_order.strftime('%d %b %Y') if stats.last_order else '—' }}</td>
+          <td><span class="badge {% if stats.count >= 2 %}badge-brown{% else %}badge-blue{% endif %}">{{ 'Repeat Customer' if stats.count >= 2 else 'New Customer' }}</span></td>
           <td>
-            <span class="badge {% if not profile or profile.risk_status == 'normal' %}badge-green{% elif profile.risk_status == 'confirmed_fraud' %}badge-red{% else %}badge-orange{% endif %}">
-              {{ (profile.risk_status if profile else 'normal')|replace('_',' ') }}
-            </span>
+            <span class="badge {% if not u.is_active %}badge-red{% else %}badge-green{% endif %}">{{ 'Active' if u.is_active else 'Inactive' }}</span>
           </td>
           <td>
-            <span class="badge {% if not profile or profile.account_status == 'active' %}badge-blue{% elif profile.account_status in ['suspended','blocked','soft_deleted','anonymized','permanently_deleted'] %}badge-red{% else %}badge-orange{% endif %}">
-              {{ (profile.account_status if profile else 'active')|replace('_',' ') }}
-            </span>
+            <a href="{{ url_for('admin.customer_detail', user_id=u.id) }}" class="btn btn-outline btn-sm">View Customer →</a>
           </td>
-          <td class="text-sm text-muted">{{ u.created_at.strftime('%d %b %Y') }}</td>
-          <td><span class="badge badge-brown">{{ u.order_count }}</span></td>
-          <td><a href="{{ url_for('admin.customer_detail', user_id=u.id) }}" class="btn btn-ghost btn-sm">View →</a></td>
         </tr>
         {% else %}
         <tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--text-muted)">No customers found for this search.</td></tr>

@@ -1,0 +1,51 @@
+<section id="audit-overview-panels" class="audit-workspace-grid audit-live-region">
+  <section class="card audit-panel">
+    <div class="card-header audit-card-header">
+      <div>
+        <span class="audit-eyebrow">Workflow</span>
+        <strong>Audit Progress</strong>
+      </div>
+      <span class="audit-muted">{{ total_requirements_count }} total</span>
+    </div>
+    <div class="audit-progress-list">
+      {% for row in progress_rows %}
+      <div class="audit-progress-row">
+        <div>
+          <span>{{ row.label }}</span>
+          <strong>{{ row.count }}</strong>
+        </div>
+        <div class="audit-progress-track" aria-hidden="true">
+          <span style="width: {{ row.percent }}%"></span>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="card audit-panel">
+    <div class="card-header audit-card-header">
+      <div>
+        <span class="audit-eyebrow">Requirement Events</span>
+        <strong>Latest Activity</strong>
+      </div>
+    </div>
+    <div class="audit-timeline audit-timeline--compact">
+      {% for event in activity[:8] %}
+      <article>
+        <time>{{ event.created_at.strftime('%d %b %Y %H:%M') }}</time>
+        <strong>{{ event.event_type.replace('_', ' ').title() }}</strong>
+        <p>{{ event.requirement.title if event.requirement else 'Requirement' }}</p>
+        <small>
+          {{ event.actor.name if event.actor else 'System' }}
+          {% if event.message %} - {{ event.message }}{% endif %}
+        </small>
+      </article>
+      {% else %}
+      <div class="audit-empty-state">
+        <strong>No audit activity yet.</strong>
+        <span>New requirement, document and report activity will appear here automatically.</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+</section>

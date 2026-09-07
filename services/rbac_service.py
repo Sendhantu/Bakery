@@ -165,6 +165,22 @@ class RbacService:
             change_summary=f"Permissions changed for role {role.name}.",
             metadata={"added": added, "removed": removed, "reason": reason},
         )
+        try:
+            from bootstrap import get_container
+            from .security_event_catalog import ROLE_PERMISSIONS_CHANGED
+
+            get_container().security_service.record_event(
+                ROLE_PERMISSIONS_CHANGED,
+                severity="warning",
+                actor_id=getattr(actor, "id", actor),
+                entity_type="Role",
+                entity_id=role.id,
+                outcome="changed",
+                reason=reason or "permissions_update",
+                details={"added": added, "removed": removed, "role": role.slug},
+            )
+        except Exception:
+            pass
         return {"added": added, "removed": removed}
 
     def reset_role_to_defaults(self, role, *, actor):
@@ -445,6 +461,27 @@ class RbacService:
             change_summary=f"Role changed from {before['role']} to {user.role}.",
             metadata={"reason": reason, "new_role": role.name},
         )
+        try:
+            from bootstrap import get_container
+            from .security_event_catalog import ROLE_CHANGED
+
+            get_container().security_service.record_event(
+                ROLE_CHANGED,
+                severity="warning",
+                actor_id=getattr(actor, "id", actor),
+                user_id=user.id,
+                entity_type="User",
+                entity_id=user.id,
+                outcome="changed",
+                reason=reason or "role_assignment",
+                details={
+                    "previous_role": before.get("role"),
+                    "new_role": user.role,
+                },
+            )
+        except Exception:
+            pass
+        self.invalidate_sessions_after_credential_change(user, actor=actor)
         return role
 
     def _tier_for_role(self, role_slug, fallback_tier):
@@ -699,6 +736,10 @@ class RbacService:
                 change_summary=f"All {count} session(s) revoked for {user.name}.",
             )
         return count
+
+    def invalidate_sessions_after_credential_change(self, user, *, actor=None):
+        """Revoke existing sessions after password or role changes."""
+        return self.revoke_all_sessions(user, actor=actor)
 
     # ── Field-level masking ────────────────────────────────────
     def has_field_access(self, user, field_key):

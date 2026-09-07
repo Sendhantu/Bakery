@@ -34,10 +34,10 @@ def test_finance_dashboard_requires_admin_role(admin_client):
     sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
     response = admin_client.get("/admin/finance")
     assert response.status_code == 200
-    assert b"Finance Command Center" in response.data
+    assert b"Monitor revenue, expenses, profitability and tax obligations." in response.data
     assert b"finance-custom-range" in response.data
-    assert b"Record-keeping aid only" in response.data
-    assert b"Profit &amp; Loss" in response.data
+    assert b"Total Revenue" in response.data
+    assert b"Financial Overview" in response.data
     assert b"Product-wise P&amp;L" in response.data
     assert b"Vendor purchase and tax treatment" not in response.data
     assert b"Selected-period ledger activity" not in response.data
@@ -47,10 +47,28 @@ def test_finance_dashboard_renders_only_selected_subsection(admin_client):
     sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
     response = admin_client.get("/admin/finance?period=month&section=sales-tax")
     assert response.status_code == 200
-    assert b"GST and statutory tax view" in response.data
+    assert b"GST overview for" in response.data
+    assert b"Tax information" in response.data
     assert b"Vendor purchase and tax treatment" not in response.data
     assert b"Product-wise P&amp;L" not in response.data
     assert b'href="/admin/finance?section=vendor-breakdown&amp;period=month' in response.data
+
+
+def test_finance_dashboard_all_sections_render(admin_client):
+    sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    expected = {
+        "profit-loss": b"Financial Overview",
+        "sales-tax": b"Net GST Liability",
+        "vendor-breakdown": b"Vendor purchase and tax treatment",
+        "financial-health": b"Financial Health",
+        "recent-transactions": b"Selected-period ledger activity",
+        "selected-period": b"Period Review",
+    }
+
+    for section, marker in expected.items():
+        response = admin_client.get(f"/admin/finance?period=month&section={section}")
+        assert response.status_code == 200, section
+        assert marker in response.data
 
 
 def test_finance_dashboard_invalid_section_falls_back_to_profit_loss(admin_client):

@@ -230,3 +230,25 @@ class OrderReversalService:
             branch_id=order.branch_id,
             change_summary=f"Order #{order.order_number} {action.replace('_', ' ')}.",
         )
+        try:
+            from bootstrap import get_container
+            from services.security_event_catalog import ORDER_CANCELLED, REFUND_CREATED
+
+            event_type = REFUND_CREATED if action == "order_refunded" else ORDER_CANCELLED
+            get_container().security_service.record_event(
+                event_type,
+                severity="warning",
+                actor_id=actor_id,
+                branch_id=order.branch_id,
+                entity_type="Order",
+                entity_id=order.id,
+                outcome=action,
+                reason=reason or initiated_by,
+                details={
+                    "order_number": order.order_number,
+                    "reverse_stock": reverse_stock,
+                    "initiated_by": initiated_by,
+                },
+            )
+        except Exception:
+            pass

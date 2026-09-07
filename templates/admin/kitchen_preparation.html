@@ -1,0 +1,48 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Kitchen Preparation — #{{ order.order_number }}{% endblock %}
+{% block content %}
+<main class="kitchen-preparation-page" data-kitchen-preparation data-current-order-id="{{ order.id }}">
+  <a href="{{ url_for('admin.kitchen_display') }}" class="order-back-link">← Back to Kitchen</a>
+  <header class="kitchen-preparation-header">
+    <div>
+      <span class="portal-auth-kicker">Kitchen preparation</span>
+      <h1>#{{ order.order_number }}</h1>
+      <p class="text-muted">{{ order.fulfillment_type|replace('_', ' ')|title }}{% if order.delivery_slot %} · {{ order.delivery_slot }}{% endif %}{% if order.delivery_date %} · {{ order.delivery_date.strftime('%d %b %Y') }}{% endif %}</p>
+    </div>
+    <span class="badge {% if order.status == 'PREPARING' %}badge-brown{% else %}badge-orange{% endif %}">{{ order.status|replace('_', ' ')|title }}</span>
+  </header>
+
+  <section class="kitchen-preparation-order card">
+    <div class="card-header">Order items</div>
+    <div class="card-body kitchen-item-list">
+      {% for item in items %}
+      <div class="kitchen-item">
+        <div><strong>{{ item.product_name or 'Product' }}</strong><span>{{ item.variant_name or 'Standard' }} · ×{{ item.quantity }}</span></div>
+      </div>
+      {% else %}
+      <p class="text-muted">No items available.</p>
+      {% endfor %}
+      {% if order.occasion or order.special_note %}
+      <div class="kitchen-requirements">
+        <strong>Customer requirements</strong>
+        {% if order.occasion %}<span>Occasion: {{ order.occasion }}</span>{% endif %}
+        {% if order.special_note %}<span>Special instructions: {{ order.special_note }}</span>{% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="kitchen-preparation-checklist card" data-order-checklist>
+    <div class="card-header"><div><strong>Preparation Checklist</strong><span class="text-muted kitchen-checklist-count" data-checklist-count>0 / 6 Completed</span></div></div>
+    <div class="card-body">
+      <div class="kitchen-progress" aria-hidden="true"><span data-checklist-progress></span></div>
+      <div class="kitchen-checklist-list">
+        {% for label in ['Ingredients prepared', 'Cake baked', 'Decoration completed', 'Quality checked', 'Packaging completed', 'Ready for pickup / delivery'] %}
+        <label class="kitchen-checklist-row"><input type="checkbox" data-checklist-item="{{ loop.index0 }}"><span>{{ label }}</span><strong aria-hidden="true">›</strong></label>
+        {% endfor %}
+      </div>
+      <p class="text-sm text-muted">Workspace aid only. Order status remains controlled by the authorised order workflow.</p>
+    </div>
+  </section>
+</main>
+{% endblock %}

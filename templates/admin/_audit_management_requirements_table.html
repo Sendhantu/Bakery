@@ -1,0 +1,38 @@
+<div id="audit-requirements-table" class="table-wrap audit-management-table audit-live-region">
+  <table>
+    <thead>
+      <tr>
+        <th>Requirement</th>
+        <th>Auditor</th>
+        <th>Status</th>
+        <th>Priority</th>
+        <th>Due Date</th>
+        <th>Updated</th>
+        <th>Documents</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for requirement in requirements %}
+      <tr>
+        <td>
+          <strong>{{ requirement.title }}</strong>
+          <div class="text-muted text-sm">{{ requirement.requirement_uid }} - {{ requirement.category }}</div>
+          {% if requirement.latest_auditor_comment %}
+          <div class="audit-feedback">Auditor feedback: {{ requirement.latest_auditor_comment }}</div>
+          {% endif %}
+        </td>
+        <td>{{ requirement.auditor.name if requirement.auditor else 'Auditor' }}</td>
+        <td><span class="audit-status-badge status-{{ requirement.status|lower|replace('_', '-') }}">{{ requirement.status.replace('_', ' ').title() }}</span></td>
+        <td><span class="audit-status-badge priority-{{ requirement.priority|lower }}">{{ requirement.priority.title() }}</span></td>
+        <td>{{ requirement.due_date.strftime('%d %b %Y') if requirement.due_date else '-' }}</td>
+        <td>{{ requirement.updated_at.strftime('%d %b %Y %H:%M') if requirement.updated_at else '-' }}</td>
+        <td>{{ requirement.documents|length }}</td>
+        <td><a class="btn btn-outline btn-sm" href="{{ url_for('admin.audit_requirement_detail', requirement_id=requirement.id) }}">Open</a></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="text-center text-muted">No auditor requirements match this view.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

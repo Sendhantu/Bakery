@@ -356,6 +356,35 @@ def test_admin_audit_management_sections_render(app_factory):
         assert b"Audit Management" in response.data
 
 
+def test_admin_audit_management_live_fragments_render(app_factory):
+    app = app_factory("admin")
+    client = app.test_client()
+    sign_in(client, "admin@bakery.com", "Admin@bakery")
+
+    expected_fragments = {
+        "overview": "#audit-overview-panels",
+        "requirements": "#audit-requirements-table",
+        "documents": "#audit-documents-table",
+        "reports": "#audit-reports-table",
+        "accounts": "#audit-accounts-table",
+        "activity": "#audit-activity-panels",
+    }
+    for section, fragment_id in expected_fragments.items():
+        response = client.get(
+            f"/admin/audit-management?section={section}",
+            headers={
+                "X-Requested-With": "XMLHttpRequest",
+                "Accept": "application/json",
+            },
+        )
+
+        assert response.status_code == 200, section
+        assert response.is_json
+        assert "#audit-live-kpis" in response.json["fragments"]
+        assert fragment_id in response.json["fragments"]
+        assert "Open Requirements" in response.json["fragments"]["#audit-live-kpis"]
+
+
 def test_branch_user_only_sees_own_branch_stock_and_orders(app_factory):
     branch_app = app_factory("branch")
     branch_client = branch_app.test_client()

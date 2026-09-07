@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional, Union
 
 from flask import has_request_context, request
 
-from models import AuditLog, OperationalAlert, db
+from models import AuditLog, OperationalAlert, SecurityEvent, db
 
 SENSITIVE_FIELD_KEYS = frozenset(
     {
@@ -17,11 +17,22 @@ SENSITIVE_FIELD_KEYS = frozenset(
         "description",
         "counterparty",
         "password",
+        "passwd",
+        "secret",
+        "token",
+        "access_token",
+        "refresh_token",
+        "csrf_token",
+        "session_cookie",
+        "authorization",
+        "bearer",
         "gateway_payload",
         "amount_collected",
         "total",
         "subtotal",
         "cost_per_unit",
+        "card_number",
+        "cvv",
     }
 )
 ENCRYPTED_ENTITY_TYPES = frozenset({"FinancialTransaction"})
@@ -186,9 +197,13 @@ class AuditService:
         *,
         actor_id=None,
         action=None,
+        entity_type=None,
+        entity_id=None,
         start_date=None,
         end_date=None,
-        limit=200,
+        page=1,
+        per_page=50,
+        limit=None,
     ):
         from datetime import datetime, time, timedelta
 
@@ -199,13 +214,22 @@ class AuditService:
             query = query.filter(AuditLog.actor_id == actor_id)
         if action:
             query = query.filter(AuditLog.action == action)
+        if entity_type:
+            query = query.filter(AuditLog.entity_type == entity_type)
+        if entity_id is not None:
+            query = query.filter(AuditLog.entity_id == str(entity_id))
         if start_date:
             start = _parse_date(start_date)
             query = query.filter(AuditLog.created_at >= start)
         if end_date:
             end = _exclusive_end(end_date)
             query = query.filter(AuditLog.created_at < end)
-        return query.order_by(AuditLog.created_at.desc()).limit(limit).all()
+        query = query.order_by(AuditLog.created_at.desc())
+        if limit is not None:
+            return query.limit(limit).all()
+        page = max(1, int(page or 1))
+        per_page = min(max(1, int(per_page or 50)), 250)
+        return query.paginate(page=page, per_page=per_page, error_out=False)
 
     def distinct_actions(self, limit=100):
         rows = (
@@ -237,3 +261,26 @@ class AuditService:
                 branch_id=branch_id,
             )
         )
+
+
+_IMMUTABLE_AUDIT_MODELS = (AuditLog, SecurityEvent)
+
+
+def register_audit_immutability_guards():
+    """Prevent ordinary ORM updates/deletes on append-only audit tables."""
+    from sqlalchemy import event as sa_event
+    from sqlalchemy.orm import Session
+
+    @sa_event.listens_for(Session, "before_flush")
+    def _block_audit_mutations(session, flush_context, instances):
+        for obj in session.deleted:
+            if isinstance(obj, _IMMUTABLE_AUDIT_MODELS):
+                raise RuntimeError(
+                    f"{obj.__class__.__name__} records are append-only and cannot be deleted."
+                )
+        for obj in session.dirty:
+            if isinstance(obj, _IMMUTABLE_AUDIT_MODELS):
+                if session.is_modified(obj, include_collections=False):
+                    raise RuntimeError(
+                        f"{obj.__class__.__name__} records are append-only and cannot be modified."
+                    )

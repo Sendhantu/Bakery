@@ -1,0 +1,18 @@
+<div id="audit-reports-table" class="table-wrap audit-management-table audit-live-region">
+  <table>
+    <thead><tr><th>Report</th><th>Financial Year</th><th>Status</th><th>CSV</th><th>PDF</th></tr></thead>
+    <tbody>
+      {% for key, label in supported_reports %}
+      <tr>
+        <td><strong>{{ label }}</strong></td>
+        <td>FY {{ selected_financial_year }}</td>
+        <td><span class="audit-status-badge status-published">Available to auditor</span></td>
+        <td><a class="btn btn-outline btn-sm" href="{{ url_for('audit.download_report', report_key=key, file_format='csv', financial_year=selected_financial_year) }}">CSV</a></td>
+        <td><a class="btn btn-outline btn-sm" href="{{ url_for('audit.download_report', report_key=key, file_format='pdf', financial_year=selected_financial_year) }}">PDF</a></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="text-center text-muted">No supported audit reports are configured.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
