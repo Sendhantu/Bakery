@@ -3,75 +3,34 @@
 {% block title %}{{ bakery_name }} — Freshly Baked Happiness{% endblock %}
 {% block meta_description %}Handcrafted cakes, pastries, and breads at {{ bakery_name }}. Same-day delivery, custom designs, and eggless options in {{ store_details.city }}.{% endblock %}
 
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/customer-home.css') }}">
+{% endblock %}
+
 {% block content %}
 {% set hero_product = featured[0] if featured else None %}
 
-<!-- HERO -->
-<section class="hero">
-  <div class="container">
-    <div class="page-grid page-grid-hero">
-      <div class="hero-content fade-up">
-        <div class="hero-kicker mb-3">
-          🌟 Artisan Baked Fresh Daily
-        </div>
-        {% if current_user.is_authenticated and current_user.role == 'customer' %}
-        <div class="hero-kicker mb-3">
-          👤 Signed in as {{ current_user.name.split()[0] }}
-        </div>
-        {% endif %}
-        <h1 class="hero-title">
-          Every Occasion<br>Deserves <em>Perfect</em><br>Bakes
-        </h1>
-        <p class="hero-subtitle">
-          Handcrafted cakes, pastries, and breads made with love. 
-          From birthday cakes to wedding tiers — we bake your stories.
-        </p>
-        <div class="flex gap-2 flex-wrap">
-          <a href="{{ url_for('customer.products') }}" class="btn btn-caramel btn-lg">
-            <i class="fa-solid fa-shop"></i> Shop Now
-          </a>
-          {% if current_user.is_authenticated %}
-          <a href="{{ url_for('customer.order_history') }}" class="btn btn-lg btn-hero-ghost">
-            📦 Track Orders
-          </a>
-          {% else %}
-          <a href="{{ url_for('customer.products', occasion='custom') }}" class="btn btn-lg btn-hero-ghost">
-            ✨ Custom Cakes
-          </a>
-          {% endif %}
-          <a href="{{ url_for('customer.products', occasion='birthday') }}" class="btn btn-lg btn-hero-ghost">
-            🎂 Birthday Cakes
-          </a>
-        </div>
-        <p class="hero-highlight">Choose a convenient delivery slot at checkout. Fresh bakes, hand-delivered with care.</p>
-        <div class="hero-badges">
-          <span class="hero-badge">⚡ Choose Delivery Slot</span>
-          <span class="hero-badge">🌿 Fresh Ingredients</span>
-          <span class="hero-badge">🥚 Eggless Options</span>
-        </div>
+<!-- CUSTOM CAKE HERO -->
+<section class="home-custom-hero" aria-labelledby="custom-cake-hero-title">
+  <div class="container home-custom-hero-grid">
+    <div class="home-custom-hero-copy">
+      <p class="home-custom-hero-eyebrow">MADE JUST FOR YOU</p>
+      <h1 id="custom-cake-hero-title">Your imagination. Our creation.</h1>
+      <p class="home-custom-hero-description">Personalize your cake with your favourite flavours, designs and special messages.</p>
+      <div class="home-custom-hero-actions">
+        <a href="tel:{{ store_details.phone_tel }}" class="btn home-custom-hero-primary" aria-label="Design Your Cake – call SweetCrumbs">Design Your Cake</a>
+        <a href="{{ url_for('customer.products') }}" class="btn home-custom-hero-secondary">Explore Our Menu</a>
       </div>
-      <div class="hero-visual fade-up fade-up-2">
-        <div class="hero-visual-wrap">
-          <div class="hero-visual-glow" aria-hidden="true"></div>
-          <div class="hero-visual-card">
-            <img src="{{ hero_product.image_src if hero_product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=1200&q=80' }}"
-                 alt="{{ hero_product.name if hero_product else 'Signature celebration cake' }}"
-                 fetchpriority="high" decoding="async"
-                 width="1200" height="1500"
-                 style="--product-image-fit: {{ hero_product.image_object_fit if hero_product else 'cover' }}; --product-image-position: {{ hero_product.image_object_position if hero_product else 'center center' }};"
-                 data-fallback-src="{{ hero_product.fallback_image_src if hero_product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=1200&q=80' }}">
-            <div class="hero-visual-caption">
-              <div class="hero-visual-caption-kicker">Today’s Signature Bake</div>
-              <div class="hero-visual-caption-title">{{ hero_product.name if hero_product else 'Fresh Celebration Cakes' }}</div>
-            </div>
-          </div>
-        </div>
-      </div>
+    </div>
+    <div class="home-custom-hero-media">
+      <img src="https://images.unsplash.com/photo-1578985545062-69928b1d9587?auto=format&amp;fit=crop&amp;w=1200&amp;q=80"
+           alt="A decorated celebration cake"
+           width="1200" height="1000" fetchpriority="high" decoding="async">
     </div>
   </div>
 </section>
 
-<section class="home-trust-strip">
+<section class="home-trust-strip home-trust" aria-label="Trust indicators">
   <div class="container">
     <div class="home-trust-grid">
       <div class="home-trust-card">
@@ -103,48 +62,30 @@
         </div>
       </div>
     </div>
-  </div>
-</section>
-
-<!-- AI ASSISTANT -->
-<section class="home-section home-section--white" id="ai-assistant">
-  <div class="container">
-    {% set ai_next = ((request.full_path if request.query_string else request.path) ~ '#ai-assistant') %}
-    {% set ai_login_url = url_for('auth.login', next=ai_next) %}
-    {% set ai_register_url = url_for('auth.register', next=ai_next) %}
-    {% if not current_user.is_authenticated or current_user.role != 'customer' %}
-    {% set ai_auth_title = 'Need help picking the perfect bake?' %}
-    {% include 'customer/_ai_login_prompt.html' %}
-    {% else %}
-    <div class="ai-panel" data-ai-chat data-ai-endpoint="{{ url_for('customer.ai_recommend') }}" data-ai-surface="home">
-      <div class="ai-panel-header">
-        <div>
-          <p class="section-kicker">AI Bakery Assistant</p>
-          <h2 class="section-title">Need help picking the perfect bake?</h2>
-          <p class="section-subtitle">Ask SweetCrumbs AI about cakes, eggless options, custom orders, or gifts.</p>
+    <details class="home-trust-more">
+      <summary>Why SweetCrumbs?</summary>
+      <div class="home-why-grid">
+        {% for item in [
+          ('🎨','Custom Designs','Tell us your vision, we bring it to life with edible art'),
+          ('⏰','On-Time Delivery','Guaranteed fresh delivery in your chosen time slot'),
+          ('🌿','Fresh & Natural','No preservatives. Real butter, real chocolate, real love'),
+          ('♻️','Eggless Options','Full range of egg-free bakes for every dietary need')
+        ] %}
+        <div class="home-why-card">
+          <div class="home-why-card-icon" aria-hidden="true">{{ item[0] }}</div>
+          <h3 class="home-why-card-title">{{ item[1] }}</h3>
+          <p class="home-why-card-text">{{ item[2] }}</p>
         </div>
-        <span class="ai-panel-badge">Fast recommendations</span>
+        {% endfor %}
       </div>
-
-      <form class="ai-panel-form" data-ai-chat-form>
-        <input id="home-ai-query" class="form-control" type="text"
-          placeholder="E.g. chocolate birthday cake under ₹800, eggless gift box, savoury breads"
-          data-ai-chat-input autocomplete="off" />
-        <button id="home-ai-submit" class="btn btn-caramel" type="submit" data-ai-chat-submit>Ask AI</button>
-      </form>
-
-      <div id="home-ai-response" class="ai-panel-response ai-chat-log" data-ai-chat-log aria-live="polite">
-        <div class="ai-panel-note" data-ai-chat-empty>Type your bakery question above and get personalized product suggestions instantly.</div>
-      </div>
-    </div>
-    {% endif %}
+    </details>
   </div>
 </section>
 
-<!-- CATEGORIES -->
-<section class="home-section home-section--white">
+<!-- FIND YOUR FAVOURITE -->
+<section class="home-section home-section--white home-favourites" aria-labelledby="home-favourites-title">
   <div class="container">
-    <h2 class="section-title text-center">Browse by Category</h2>
+    <h2 class="section-title text-center" id="home-favourites-title">Find Your Favourite</h2>
     <p class="section-subtitle text-center">Fresh baked delights across every taste</p>
     <div class="home-category-grid">
       {% for cat in categories %}
@@ -154,77 +95,113 @@
       </a>
       {% endfor %}
     </div>
-  </div>
-</section>
-
-<!-- FEATURED PRODUCTS -->
-<section class="home-section">
-  <div class="container">
-    <div class="flex justify-between items-center mb-3">
-      <div>
-        <h2 class="section-title">Featured Bakes</h2>
-        <p class="section-subtitle">Our most loved creations</p>
-      </div>
-      <a href="{{ url_for('customer.products') }}" class="btn btn-outline">View All →</a>
-    </div>
-    <div class="product-grid">
-      {% for product in featured %}
-      <div class="product-card fade-up fade-up-{{ loop.index % 3 + 1 }}">
-        <div class="product-img-wrap">
-          <img src="{{ product.image_src }}"
-               alt="{{ product.name }}" class="product-card-img" loading="lazy" decoding="async"
-               style="--product-image-fit: {{ product.image_object_fit }}; --product-image-position: {{ product.image_object_position }};"
-               data-fallback-src="{{ product.fallback_image_src }}">
-          <span class="badge stock-badge
-            {% if product.stock_status == 'in_stock' %}badge-green
-            {% elif product.stock_status == 'few_left' %}badge-orange
-            {% else %}badge-red{% endif %}">
-            {% if product.stock_status == 'in_stock' %}In Stock
-            {% elif product.stock_status == 'few_left' %}Few Left
-            {% else %}Out of Stock{% endif %}
-          </span>
-          {% if product.is_eggless %}
-          <span class="badge eggless-badge badge-green">🌿 Eggless</span>
-          {% endif %}
-          {% if current_user.is_authenticated %}
-          <a href="{{ url_for('customer.toggle_wishlist', product_id=product.id) }}"
-             class="wish-btn{% if product.is_eggless %} wish-btn--offset{% endif %}" aria-label="Add {{ product.name }} to wishlist">❤️</a>
-          {% endif %}
+    <div class="home-favourites-featured">
+      <div class="flex justify-between items-center mb-3">
+        <div>
+          <h3 class="section-title home-favourites-featured-title">Featured Bakes</h3>
+          <p class="section-subtitle">Our most loved creations</p>
         </div>
-        <div class="product-card-body">
-          <div class="product-card-meta-row">
-            <div class="badge badge-brown product-category-badge">{{ product.category.name }}</div>
-            <span class="product-card-meta-text">Fresh today</span>
-          </div>
-          <h3 class="product-card-title">{{ product.name }}</h3>
-          <div class="flex items-center gap-1 mb-2">
-            <span class="stars">
-              {% for i in range(5) %}
-                {% if i < product.avg_rating|int %}★{% else %}☆{% endif %}
-              {% endfor %}
+        <a href="{{ url_for('customer.products') }}" class="btn btn-outline">View All →</a>
+      </div>
+      <div class="product-grid">
+        {% for product in featured %}
+        <div class="product-card fade-up fade-up-{{ loop.index % 3 + 1 }}">
+          <div class="product-img-wrap">
+            <img src="{{ product.image_src }}"
+                 alt="{{ product.name }}" class="product-card-img" loading="lazy" decoding="async"
+                 style="--product-image-fit: {{ product.image_object_fit }}; --product-image-position: {{ product.image_object_position }};"
+                 data-fallback-src="{{ product.fallback_image_src }}">
+            <span class="badge stock-badge
+              {% if product.stock_status == 'in_stock' %}badge-green
+              {% elif product.stock_status == 'few_left' %}badge-orange
+              {% else %}badge-red{% endif %}">
+              {% if product.stock_status == 'in_stock' %}In Stock
+              {% elif product.stock_status == 'few_left' %}Few Left
+              {% else %}Out of Stock{% endif %}
             </span>
-            <span class="text-sm text-muted">({{ product.reviews.count() }})</span>
+            {% if product.is_eggless %}
+            <span class="badge eggless-badge badge-green">🌿 Eggless</span>
+            {% endif %}
+            {% if current_user.is_authenticated %}
+            <a href="{{ url_for('customer.toggle_wishlist', product_id=product.id) }}"
+               class="wish-btn{% if product.is_eggless %} wish-btn--offset{% endif %}" aria-label="Add {{ product.name }} to wishlist">❤️</a>
+            {% endif %}
           </div>
-          <p class="product-card-text">
-            {{ product.description[:80] }}{% if product.description|length > 80 %}…{% endif %}
-          </p>
-          <div class="product-card-footer">
-            <span class="product-price">₹{{ product.current_price|int }}</span>
-            <div class="product-card-actions">
-              <a href="{{ url_for('customer.product_detail', product_id=product.id) }}" class="btn btn-outline btn-sm">Details</a>
-              {% if product.stock_status != 'out_of_stock' %}
-              <form method="POST" action="{{ url_for('customer.add_to_cart') }}" class="inline-form">
-                <input type="hidden" name="product_id" value="{{ product.id }}">
-                <input type="hidden" name="variant_id" value="{{ product.variants.first().id if product.variants.first() else '' }}">
-                <input type="hidden" name="quantity" value="1">
-                <button class="btn btn-primary btn-sm">🛒</button>
-              </form>
-              {% endif %}
+          <div class="product-card-body">
+            <div class="product-card-meta-row">
+              <div class="badge badge-brown product-category-badge">{{ product.category.name }}</div>
+              <span class="product-card-meta-text">Fresh today</span>
+            </div>
+            <h3 class="product-card-title">{{ product.name }}</h3>
+            <div class="flex items-center gap-1 mb-2">
+              <span class="stars">
+                {% for i in range(5) %}
+                  {% if i < product.avg_rating|int %}★{% else %}☆{% endif %}
+                {% endfor %}
+              </span>
+              <span class="text-sm text-muted">({{ product.reviews.count() }})</span>
+            </div>
+            <p class="product-card-text">
+              {{ product.description[:80] }}{% if product.description|length > 80 %}…{% endif %}
+            </p>
+            <div class="product-card-footer">
+              <span class="product-price">₹{{ product.current_price|int }}</span>
+              <div class="product-card-actions">
+                <a href="{{ url_for('customer.product_detail', product_id=product.id) }}" class="btn btn-outline btn-sm">Details</a>
+                {% if product.stock_status != 'out_of_stock' %}
+                <form method="POST" action="{{ url_for('customer.add_to_cart') }}" class="inline-form">
+                  <input type="hidden" name="product_id" value="{{ product.id }}">
+                  <input type="hidden" name="variant_id" value="{{ product.variants.first().id if product.variants.first() else '' }}">
+                  <input type="hidden" name="quantity" value="1">
+                  <button class="btn btn-primary btn-sm">🛒</button>
+                </form>
+                {% endif %}
+              </div>
             </div>
           </div>
         </div>
+        {% endfor %}
       </div>
-      {% endfor %}
+    </div>
+    <div class="home-favourites-assistant" id="ai-assistant">
+      {% set ai_next = ((request.full_path if request.query_string else request.path) ~ '#ai-assistant') %}
+      {% set ai_login_url = url_for('auth.login', next=ai_next) %}
+      {% set ai_register_url = url_for('auth.register', next=ai_next) %}
+      {% if not current_user.is_authenticated or current_user.role != 'customer' %}
+      {% set ai_auth_title = 'Need help picking the perfect bake?' %}
+      {% include 'customer/_ai_login_prompt.html' %}
+      {% else %}
+      <div class="ai-panel" data-ai-chat data-ai-endpoint="{{ url_for('customer.ai_recommend') }}" data-ai-surface="home">
+        <div class="ai-panel-header">
+          <div>
+            <p class="section-kicker">AI Bakery Assistant</p>
+            <h2 class="section-title">Need help picking the perfect bake?</h2>
+            <p class="section-subtitle">Ask SweetCrumbs AI about cakes, eggless options, custom orders, or gifts.</p>
+          </div>
+          <span class="ai-panel-badge">Fast recommendations</span>
+        </div>
+
+        <form class="ai-panel-form" data-ai-chat-form>
+          <input id="home-ai-query" class="form-control" type="text"
+            placeholder="E.g. chocolate birthday cake under ₹800, eggless gift box, savoury breads"
+            data-ai-chat-input autocomplete="off" />
+          <button id="home-ai-submit" class="btn btn-caramel" type="submit" data-ai-chat-submit>Ask AI</button>
+        </form>
+
+        <div id="home-ai-response" class="ai-panel-response ai-chat-log" data-ai-chat-log aria-live="polite">
+          <div class="ai-panel-note" data-ai-chat-empty>Type your bakery question above and get personalized product suggestions instantly.</div>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+    <div class="home-cta-banner home-favourites-membership">
+      <div>
+        <h3 class="home-cta-title">Join the Sweet Club 🌟</h3>
+        <p class="home-cta-text">Subscribe for exclusive discounts on every order. Monthly at ₹199 or Yearly at ₹1499. Save up to 15% on all orders!</p>
+      </div>
+      <a href="{{ url_for('customer.subscription') }}" class="btn btn-lg btn-cta-cream">
+        Get Membership →
+      </a>
     </div>
   </div>
 </section>
@@ -251,38 +228,66 @@
   </div>
 </section>
 
-<!-- WHY US -->
-<section class="home-section home-section--white">
+<!-- SHOPPING PROMOTION -->
+<section class="home-shop-promo" aria-labelledby="home-shop-promo-title">
   <div class="container">
-    <h2 class="section-title text-center">Why SweetCrumbs?</h2>
-    <div class="home-why-grid">
-      {% for item in [
-        ('🎨','Custom Designs','Tell us your vision, we bring it to life with edible art'),
-        ('⏰','On-Time Delivery','Guaranteed fresh delivery in your chosen time slot'),
-        ('🌿','Fresh & Natural','No preservatives. Real butter, real chocolate, real love'),
-        ('♻️','Eggless Options','Full range of egg-free bakes for every dietary need')
-      ] %}
-      <div class="home-why-card">
-        <div class="home-why-card-icon" aria-hidden="true">{{ item[0] }}</div>
-        <h3 class="home-why-card-title">{{ item[1] }}</h3>
-        <p class="home-why-card-text">{{ item[2] }}</p>
+    <div class="home-shop-promo-grid">
+      <div class="hero-visual">
+        <div class="hero-visual-wrap">
+          <div class="hero-visual-card">
+            <img src="{{ hero_product.image_src if hero_product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=1200&q=80' }}"
+                 alt="{{ hero_product.name if hero_product else 'Signature celebration cake' }}"
+                 loading="lazy" decoding="async"
+                 width="1200" height="1500"
+                 style="--product-image-fit: {{ hero_product.image_object_fit if hero_product else 'cover' }}; --product-image-position: {{ hero_product.image_object_position if hero_product else 'center center' }};"
+                 data-fallback-src="{{ hero_product.fallback_image_src if hero_product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=1200&q=80' }}">
+            <div class="hero-visual-caption">
+              <div class="hero-visual-caption-kicker">Today’s Signature Bake</div>
+              <div class="hero-visual-caption-title">{{ hero_product.name if hero_product else 'Fresh Celebration Cakes' }}</div>
+            </div>
+          </div>
+        </div>
       </div>
-      {% endfor %}
-    </div>
-  </div>
-</section>
-
-<!-- CTA SUBSCRIPTION -->
-<section class="home-cta-section">
-  <div class="container">
-    <div class="home-cta-banner">
-      <div>
-        <h2 class="home-cta-title">Join the Sweet Club 🌟</h2>
-        <p class="home-cta-text">Subscribe for exclusive discounts on every order. Monthly at ₹199 or Yearly at ₹1499. Save up to 15% on all orders!</p>
+      <div class="hero-content">
+        <div class="hero-kicker">
+          🌟 Artisan Baked Fresh Daily
+        </div>
+        {% if current_user.is_authenticated and current_user.role == 'customer' %}
+        <div class="hero-kicker">
+          👤 Signed in as {{ current_user.name.split()[0] }}
+        </div>
+        {% endif %}
+        <h2 class="hero-title" id="home-shop-promo-title">
+          Every Occasion Deserves <em>Perfect</em> Bakes
+        </h2>
+        <p class="hero-subtitle">
+          Handcrafted cakes, pastries, and breads made with love. 
+          From birthday cakes to wedding tiers — we bake your stories.
+        </p>
+        <div class="flex gap-2 flex-wrap">
+          <a href="{{ url_for('customer.products') }}" class="btn btn-caramel btn-lg">
+            <i class="fa-solid fa-shop"></i> Shop Now
+          </a>
+          {% if current_user.is_authenticated %}
+          <a href="{{ url_for('customer.order_history') }}" class="btn btn-lg btn-hero-ghost">
+            📦 Track Orders
+          </a>
+          {% else %}
+          <a href="{{ url_for('customer.products', occasion='custom') }}" class="btn btn-lg btn-hero-ghost">
+            ✨ Custom Cakes
+          </a>
+          {% endif %}
+          <a href="{{ url_for('customer.products', occasion='birthday') }}" class="btn btn-lg btn-hero-ghost">
+            🎂 Birthday Cakes
+          </a>
+        </div>
+        <p class="hero-highlight">Choose a convenient delivery slot at checkout. Fresh bakes, hand-delivered with care.</p>
+        <div class="hero-badges">
+          <span class="hero-badge">⚡ Choose Delivery Slot</span>
+          <span class="hero-badge">🌿 Fresh Ingredients</span>
+          <span class="hero-badge">🥚 Eggless Options</span>
+        </div>
       </div>
-      <a href="{{ url_for('customer.subscription') }}" class="btn btn-lg btn-cta-cream">
-        Get Membership →
-      </a>
     </div>
   </div>
 </section>
