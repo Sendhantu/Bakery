@@ -1,10 +1,11 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Walk-in Orders - Admin{% endblock %}
 {% block content %}
-<div class="flex justify-between items-center mb-4 gap-2 flex-wrap">
+<a href="{{ url_for('admin.pickup_lookup') }}" class="btn btn-outline btn-sm mb-2">Find pickup by code</a>
+<div class="pos-page" data-pos-page>
+<div class="flex justify-between items-center pos-page-heading gap-2 flex-wrap">
   <div>
     <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown)">Walk-in Orders</h1>
-    <p class="text-muted">Take counter orders, add items by ID or name, then collect payment before the bill is generated.</p>
   </div>
   <div class="flex gap-2 flex-wrap items-center">
     <a href="{{ url_for('admin.pos_terminal') }}" class="btn btn-primary btn-sm">POS Payment Terminal</a>
@@ -55,6 +56,9 @@
           data-stock="{{ stock }}"
           {% if stock <= 0 %}disabled aria-disabled="true"{% endif %}
         >
+          <span class="pos-product-image-wrap">
+            <img class="pos-product-image" src="{{ product.image_src }}" data-fallback-src="{{ product.fallback_image_src }}" alt="" loading="lazy">
+          </span>
           <span class="pos-product-name">{{ product.name }}</span>
           <span class="pos-product-meta">
             {{ variant.name }} · ₹{{ '%.2f'|format(variant.price or 0) }}
@@ -67,6 +71,7 @@
           {% if product.preparation %}
           <span class="pos-product-note">{{ product.preparation }}</span>
           {% endif %}
+          <span class="pos-product-add-label" aria-hidden="true"><span>+</span> Add</span>
         </button>
 
         {% if can_update_walkin_availability %}
@@ -104,27 +109,29 @@
     {% for variant in variants %}
     <input type="hidden" name="expected_version_{{ variant.id }}" value="{{ variant.version or 0 }}">
     {% endfor %}
-    <div class="card-header">Current Walk-in Order</div>
+    <div class="card-header" data-pos-cart-header>Current Walk-in Order</div>
     <div class="card-body">
       <div class="pos-cart-lines" data-pos-cart-lines>
         <p class="text-muted text-sm" data-pos-empty>Tap available products to add them here.</p>
       </div>
 
-      <div class="pos-total-row">
-        <span>Base Amount</span>
-        <strong data-pos-subtotal>₹0.00</strong>
-      </div>
-      <div class="pos-total-row">
-        <span>CGST <small data-pos-cgst-rate>{{ '%.3f'|format((gst_rate or 5) / 2) }}%</small></span>
-        <strong data-pos-cgst>₹0.00</strong>
-      </div>
-      <div class="pos-total-row">
-        <span>SGST <small data-pos-sgst-rate>{{ '%.3f'|format((gst_rate or 5) / 2) }}%</small></span>
-        <strong data-pos-sgst>₹0.00</strong>
-      </div>
-      <div class="pos-total-row">
-        <span>Total Payable</span>
-        <strong data-pos-total>₹0.00</strong>
+      <div class="pos-totals">
+        <div class="pos-total-row">
+          <span>Base Amount</span>
+          <strong data-pos-subtotal>₹0.00</strong>
+        </div>
+        <div class="pos-total-row">
+          <span>CGST <small data-pos-cgst-rate>{{ '%.3f'|format((gst_rate or 5) / 2) }}%</small></span>
+          <strong data-pos-cgst>₹0.00</strong>
+        </div>
+        <div class="pos-total-row">
+          <span>SGST <small data-pos-sgst-rate>{{ '%.3f'|format((gst_rate or 5) / 2) }}%</small></span>
+          <strong data-pos-sgst>₹0.00</strong>
+        </div>
+        <div class="pos-total-row is-total">
+          <span>Total Payable</span>
+          <strong data-pos-total>₹0.00</strong>
+        </div>
       </div>
 
       <div class="form-group">
@@ -203,4 +210,5 @@
   </div>
 </div>
 {% endif %}
+</div>
 {% endblock %}

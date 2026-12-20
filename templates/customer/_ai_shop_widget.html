@@ -1,4 +1,3 @@
-{% if request.endpoint == 'customer.products' %}
 {% set ai_widget_next = ((request.full_path if request.query_string else request.path) ~ '#ai-shop-panel') %}
 {% set ai_widget_login_url = url_for('auth.login', next=ai_widget_next) %}
 {% set ai_widget_register_url = url_for('auth.register', next=ai_widget_next) %}
@@ -11,27 +10,26 @@
      data-ai-cart-url="{{ url_for('customer.add_to_cart') }}"
      data-ai-detail-base="{{ url_for('customer.product_detail', product_id=0) }}">
   <button type="button" class="ai-shop-fab" data-ai-shop-toggle
-          aria-label="Open AI shopping assistant"
+          aria-label="Chat with our AI Bakery Assistant"
           aria-haspopup="dialog"
           aria-controls="ai-shop-panel"
           aria-expanded="false"
-          title="Ask the bakery AI assistant">
-    <span class="ai-shop-fab-icon" aria-hidden="true">🤖</span>
-    <span class="ai-shop-fab-label">Ask AI</span>
+          title="Chat with our AI Bakery Assistant."
+          data-tooltip="Chat with our AI Bakery Assistant.">
+    <span class="ai-shop-fab-icon" aria-hidden="true">🧁</span>
   </button>
 
   <section class="ai-shop-panel" id="ai-shop-panel" data-ai-shop-panel
-           role="dialog" aria-label="AI shopping assistant" aria-hidden="true">
+           role="dialog" aria-label="SweetCrumbs AI assistant" aria-hidden="true">
     <header class="ai-shop-panel-header">
-      <span class="ai-shop-avatar" aria-hidden="true">🤖</span>
+      <span class="ai-shop-avatar" aria-hidden="true">🧁</span>
       <div class="ai-shop-header-copy">
-        <div class="ai-shop-header-title">SweetCrumbs AI Assistant</div>
-        <div class="ai-shop-header-status"><span class="ai-shop-status-dot" aria-hidden="true"></span> Shop help</div>
+        <div class="ai-shop-header-title">SweetCrumbs AI</div>
+        <div class="ai-shop-header-status"><span class="ai-shop-status-dot" aria-hidden="true"></span> Your personal bakery assistant</div>
       </div>
       <div class="ai-shop-header-actions">
         <button type="button" class="ai-shop-icon-btn" data-ai-shop-clear title="Clear chat" aria-label="Clear chat">🗑</button>
-        <button type="button" class="ai-shop-icon-btn" data-ai-shop-minimize title="Minimize chat" aria-label="Minimize chat" aria-controls="ai-shop-panel">–</button>
-        <button type="button" class="ai-shop-icon-btn" data-ai-shop-toggle title="Close chat" aria-label="Close chat" aria-controls="ai-shop-panel">✕</button>
+        <button type="button" class="ai-shop-icon-btn" data-ai-shop-minimize title="Close chat" aria-label="Close chat" aria-controls="ai-shop-panel">✕</button>
       </div>
     </header>
 
@@ -44,7 +42,7 @@
         <p class="ai-shop-login-text">Please log in to use our AI bakery assistant.</p>
         <a href="{{ ai_widget_login_url }}" class="btn btn-primary btn-block">Login</a>
         <a href="{{ ai_widget_register_url }}" class="btn btn-outline btn-block mt-1">Create Account</a>
-        <p class="ai-shop-login-note">We'll bring you right back to the Shop page after you sign in.</p>
+        <p class="ai-shop-login-note">We'll bring you right back to this page after you sign in.</p>
       </div>
     </div>
 
@@ -56,4 +54,3 @@
     </form>
   </section>
 </div>
-{% endif %}

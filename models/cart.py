@@ -8,13 +8,19 @@ class Cart(db.Model):
     user_id    = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     product_id = db.Column(db.Integer, db.ForeignKey('products.id'), nullable=False)
     variant_id = db.Column(db.Integer, db.ForeignKey('product_variants.id'))
+    custom_design_id = db.Column(db.Integer, db.ForeignKey('cake_designs.id'))
+    cake_messages = db.Column(db.JSON)
+    unavailable_choice = db.Column(db.JSON)
+    box_contents = db.Column(db.JSON)
     quantity   = db.Column(db.Integer, default=1)
     added_at   = db.Column(db.DateTime, default=utcnow)
     variant    = db.relationship('ProductVariant')
+    custom_design = db.relationship('CakeDesign')
 
     __table_args__ = (
         db.Index('idx_cart_user', 'user_id'),
         db.Index('idx_cart_product', 'product_id'),
+        db.Index('idx_cart_custom_design', 'custom_design_id'),
     )
 
 

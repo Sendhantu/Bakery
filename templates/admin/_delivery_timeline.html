@@ -1,0 +1,28 @@
+<div class="delivery-timeline">
+  {% for stage in timeline.stages %}
+  <div class="delivery-timeline-step" data-state="{{ stage.state }}">
+    <span class="delivery-timeline-marker" aria-hidden="true">{% if stage.state == 'done' %}✓{% elif stage.state == 'current' %}›{% endif %}</span>
+    <div class="delivery-timeline-body">
+      <strong>{{ stage.label }}</strong>
+      <time>{{ stage.timestamp.strftime('%d %b %Y %H:%M') if stage.timestamp else 'Pending' }}</time>
+    </div>
+  </div>
+  {% else %}
+  <p class="text-muted">No timeline events recorded for this order.</p>
+  {% endfor %}
+</div>
+
+{% if timeline.events %}
+<div class="mt-3">
+  <p class="form-label">Additional Events</p>
+  <div class="audit-timeline">
+    {% for event in timeline.events %}
+    <div>
+      <time>{{ event.timestamp.strftime('%d %b %Y %H:%M') if event.timestamp else '-' }}{% if event.source %} · {{ event.source }}{% endif %}</time>
+      <strong>{{ event.label }}</strong>
+      {% if event.note %}<p>{{ event.note }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}

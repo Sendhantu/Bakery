@@ -1,0 +1,11 @@
+{
+  "name": "SweetCrumbs Walk-in POS",
+  "short_name": "Staff POS",
+  "start_url": "/staff/pos",
+  "display": "standalone",
+  "background_color": "#FDF6EC",
+  "theme_color": "#5C3D2E",
+  "icons": [
+    {"src": "/static/icons/bakery-app.svg", "sizes": "512x512", "type": "image/svg+xml"}
+  ]
+}

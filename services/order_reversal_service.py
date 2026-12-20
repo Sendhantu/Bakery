@@ -96,6 +96,10 @@ class OrderReversalService:
         else:
             self._cancel_pending_payment(order, actor_id=actor_id, reason=reason)
 
+        if order.gift_details or order.bulk_destinations:
+            for link in order.payment_links.filter_by(purpose="ORDER", status="PENDING"):
+                link.status = "CANCELLED"
+
         order.status = new_status
         order.mark_status_change()
         self._free_delivery_assignment(order)
@@ -152,7 +156,7 @@ class OrderReversalService:
     def _reverse_variant_stock(self, order: Order):
         restored = []
         for item in order.items.all():
-            if not item.variant_id:
+            if not item.variant_id or item.shortage_refunded:
                 continue
             variant = db.session.get(ProductVariant, item.variant_id, with_for_update=True)
             if variant is None:
@@ -163,10 +167,10 @@ class OrderReversalService:
         return restored
 
     def _create_refund_record(self, order: Order, reason: str):
-        existing = Refund.query.filter_by(order_id=order.id, status="PROCESSING").first()
+        existing = Refund.query.filter_by(order_id=order.id, order_item_id=None, status="PROCESSING").first()
         if existing:
             return existing
-        existing = Refund.query.filter_by(order_id=order.id, status="COMPLETED").first()
+        existing = Refund.query.filter_by(order_id=order.id, order_item_id=None, status="COMPLETED").first()
         if existing:
             return existing
         refund = Refund(

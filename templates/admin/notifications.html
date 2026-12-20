@@ -31,7 +31,7 @@
       <div class="table-wrap">
         <table><thead><tr><th>Event</th><th>Channel</th><th>Version</th><th>Status</th></tr></thead><tbody>
           {% for template in templates %}
-          <tr><td>{{ template.event_type }}</td><td>{{ template.channel }}</td><td>{{ template.version }}</td><td>{{ 'Active' if template.is_active else 'Archived' }}</td></tr>
+          <tr><td>{{ template.event_type }}</td><td><span class="admin-channel-badge" data-channel="{{ template.channel|lower }}">{{ template.channel }}</span></td><td>{{ template.version }}</td><td><span class="admin-status-badge" data-status="{{ 'active' if template.is_active else 'archived' }}">{{ 'Active' if template.is_active else 'Archived' }}</span></td></tr>
           {% else %}
           <tr><td colspan="4" class="text-center text-muted">No templates saved.</td></tr>
           {% endfor %}
@@ -44,7 +44,7 @@
       <div class="table-wrap">
         <table><thead><tr><th>Event</th><th>Channel</th><th>Recipient</th><th>Status</th><th>Queued</th></tr></thead><tbody>
           {% for log in logs %}
-          <tr><td>{{ log.event_type }}</td><td>{{ log.channel }}</td><td>{{ log.recipient_masked or '-' }}</td><td>{{ log.status }}</td><td>{{ log.queued_at.strftime('%d %b %H:%M') }}</td></tr>
+          <tr><td>{{ log.event_type }}</td><td><span class="admin-channel-badge" data-channel="{{ log.channel|lower }}">{{ log.channel }}</span></td><td>{{ log.recipient_masked or '-' }}</td><td><span class="admin-status-badge" data-status="{{ log.status|lower }}">{{ log.status|replace('_',' ')|title }}</span></td><td>{{ log.queued_at.strftime('%d %b %H:%M') }}</td></tr>
           {% else %}
           <tr><td colspan="5" class="text-center text-muted">No notification deliveries logged.</td></tr>
           {% endfor %}
@@ -57,7 +57,7 @@
       <div class="table-wrap">
         <table><thead><tr><th>Order</th><th>Status</th><th>Print</th><th>Created</th></tr></thead><tbody>
           {% for alert in kitchen_alerts %}
-          <tr><td>{{ alert.order.order_number if alert.order else alert.order_id }}</td><td>{{ alert.status }}</td><td>{{ alert.print_status }}</td><td>{{ alert.created_at.strftime('%d %b %H:%M') }}</td></tr>
+          <tr><td>{{ alert.order.order_number if alert.order else alert.order_id }}</td><td><span class="admin-status-badge" data-status="{{ alert.status|lower }}">{{ alert.status|replace('_',' ')|title }}</span></td><td><span class="admin-status-badge" data-status="{{ alert.print_status|lower }}">{{ alert.print_status|replace('_',' ')|title }}</span></td><td>{{ alert.created_at.strftime('%d %b %H:%M') }}</td></tr>
           {% else %}
           <tr><td colspan="4" class="text-center text-muted">No kitchen alerts yet.</td></tr>
           {% endfor %}

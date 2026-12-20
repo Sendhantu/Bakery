@@ -1,3 +1,5 @@
+from services import celebration_service, item_resolution_service
+from utils.notifications import send_gift_delivery_update, send_order_placed_email
 from flask import (
     Blueprint,
     render_template,
@@ -9,12 +11,15 @@ from flask import (
     current_app,
     abort,
     send_file,
+    g,
+    has_request_context,
+    session as flask_session,
 )
 from flask_login import login_required, current_user
 from bootstrap import get_container
-from clock import utcnow
+from clock import bakery_local_datetime, utcnow
 from exceptions import ConflictError, ValidationError
-from functools import wraps
+from functools import lru_cache, wraps
 import json
 import os
 import re
@@ -49,6 +54,7 @@ from models import (
     OrderItem,
     OrderStatusHistory,
     Payment,
+    PaymentTransitionLog,
     PosPaymentTransaction,
     Refund,
     Coupon,
@@ -64,6 +70,20 @@ from models import (
     DeliveryZoneSetting,
     DeliveryDistanceBand,
     DeliveryPincodeRule,
+    DeliveryPricingConfig,
+    DeliveryPricingRule,
+    DeliveryTimeSlot,
+    DeliveryDayAvailability,
+    DeliveryHoliday,
+    DeliveryIssue,
+    DELIVERY_WEEKDAYS,
+    DELIVERY_ISSUE_TYPES,
+    DELIVERY_ISSUE_STATUSES,
+    DELIVERY_ISSUE_RESOLVED_STATUSES,
+    CASH_ACCOUNT_STATUSES,
+    CASH_ACCOUNT_STATUS_LABELS,
+    CASH_ENTRY_STATUS_LABELS,
+    CASH_LEDGER_ACTION_LABELS,
     GST_ORDER_SOURCE_CHOICES,
     GST_ORDER_SOURCE_COUNTER_TAKEAWAY,
     GST_ORDER_SOURCE_ECOMMERCE_SWIGGY,
@@ -151,6 +171,8 @@ from models import (
     get_loyalty_config,
     can_transition_order_status,
     get_allowed_order_statuses,
+    order_status_label,
+    ORDER_STATUS_LABELS,
 )
 from services import (
     enrich_orders,
@@ -164,11 +186,12 @@ from services.review_reply_service import (
 from services.analytics_service import (
     PERIOD_LABELS,
     analytics_payload,
+    custom_range_granularity,
     default_granularity,
     period_bounds,
-    top_selling_product,
-    total_revenue,
 )
+from services.delivery_zone_service import DeliveryZoneService
+from utils.formatters import parse_coordinate
 from utils import (
     ADMIN_PORTAL_ROLES,
     parse_decimal,
@@ -179,11 +202,86 @@ from utils import (
     validate_password,
 )
 from datetime import datetime, timedelta, date, time
-from sqlalchemy import false, func, or_
-from sqlalchemy.exc import SQLAlchemyError
-from decimal import Decimal
+from sqlalchemy import event, false, func, or_
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session, with_loader_criteria
+from decimal import Decimal, InvalidOperation
 
 admin_bp = Blueprint("admin", __name__)
+
+ADMIN_BRANCH_ID_SESSION_KEY = "admin_selected_branch_id"
+ADMIN_BRANCH_USER_SESSION_KEY = "admin_selected_branch_user_id"
+
+
+def _admin_branch_field(model):
+    table = getattr(model, "__table__", None)
+    if table is None:
+        return None
+    if "branch_id" in table.columns:
+        return "branch_id"
+    if "destination_branch_id" in table.columns:
+        return "destination_branch_id"
+    return None
+
+
+@lru_cache(maxsize=1)
+def _admin_branch_models():
+    # Users include global customer identities; Branch remains the selector source.
+    excluded = {"Branch", "User"}
+    return tuple(
+        mapper.class_
+        for mapper in db.Model.registry.mappers
+        if mapper.class_.__name__ not in excluded
+        and _admin_branch_field(mapper.class_) is not None
+    )
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _apply_admin_branch_read_scope(execute_state):
+    if (
+        not execute_state.is_select
+        or not has_request_context()
+        or not getattr(g, "admin_branch_context_ready", False)
+        or not getattr(g, "admin_branch_scope_global", False)
+        or getattr(g, "admin_branch_scope_all", False)
+    ):
+        return
+
+    branch_id = getattr(g, "admin_branch_scope_id", None)
+    for model in _admin_branch_models():
+        branch_field = getattr(model, _admin_branch_field(model))
+        criterion = (
+            branch_field == branch_id if branch_id is not None else false()
+        )
+        execute_state.statement = execute_state.statement.options(
+            with_loader_criteria(model, criterion, include_aliases=True)
+        )
+
+
+@event.listens_for(Session, "before_flush")
+def _enforce_admin_branch_write_scope(db_session, _flush_context, _instances):
+    if (
+        not has_request_context()
+        or not getattr(g, "admin_branch_context_ready", False)
+    ):
+        return
+
+    branch_id = getattr(g, "admin_branch_scope_id", None)
+    if branch_id is None:
+        return
+
+    for obj in db_session.new.union(db_session.dirty):
+        model = type(obj)
+        if model not in _admin_branch_models():
+            continue
+        branch_field = _admin_branch_field(model)
+        record_branch_id = getattr(obj, branch_field, None)
+        if record_branch_id is None:
+            if obj in db_session.new:
+                setattr(obj, branch_field, branch_id)
+            continue
+        if int(record_branch_id) != int(branch_id):
+            abort(403)
 
 VENDOR_PAYMENT_METHOD_CHOICES = [
     ("BANK_TRANSFER", "Bank Transfer"),
@@ -195,6 +293,7 @@ VENDOR_PAYMENT_METHOD_CHOICES = [
 ]
 VENDOR_PAYMENT_METHOD_LABELS = dict(VENDOR_PAYMENT_METHOD_CHOICES)
 LIVE_ORDER_STATUSES = (
+    "AWAITING_PAYMENT",
     "PLACED",
     "PREPARING",
     "PACKED",
@@ -204,12 +303,14 @@ LIVE_ORDER_STATUSES = (
 )
 PAST_ORDER_STATUSES = ("DELIVERED", "CANCELLED", "REFUNDED")
 ORDER_SCREEN_ALLOWED_ENDPOINTS = {
+    "admin.my_login",
     "admin.pos_terminal",
     "admin.pos_terminal_success",
     "admin.pos_terminal_receipt",
     "admin.pos",
     "admin.pos_payment",
     "admin.pos_receipt",
+    "admin.pickup_lookup",
 }
 
 
@@ -236,6 +337,16 @@ def ensure_admin_portal():
             abort(403)
 
     if current_user.is_authenticated and has_role(current_user, *ADMIN_PORTAL_ROLES):
+        selected_branch_id = _selected_admin_branch_id(current_user)
+        is_global_admin = has_global_admin_data_access(current_user)
+        g.admin_branch_scope_id = (
+            selected_branch_id
+            if is_global_admin
+            else getattr(current_user, "branch_id", None)
+        )
+        g.admin_branch_scope_global = is_global_admin
+        g.admin_branch_scope_all = is_global_admin and selected_branch_id is None
+        g.admin_branch_context_ready = True
         section = admin_access_section_for_request()
         if not admin_user_has_section_access(current_user, section):
             try:
@@ -346,14 +457,70 @@ def has_global_admin_data_access(user=None):
 def current_admin_branch_id(user=None):
     user = user or current_user
     if has_global_admin_data_access(user):
-        return None
+        return _selected_admin_branch_id(user)
     return getattr(user, "branch_id", None)
+
+
+def _selected_admin_branch_id(user=None):
+    user = user or current_user
+    if not has_global_admin_data_access(user):
+        return getattr(user, "branch_id", None)
+
+    user_id = int(user.id)
+    if flask_session.get(ADMIN_BRANCH_USER_SESSION_KEY) != user_id:
+        flask_session.pop(ADMIN_BRANCH_ID_SESSION_KEY, None)
+        flask_session[ADMIN_BRANCH_USER_SESSION_KEY] = user_id
+
+    branch_id = flask_session.get(ADMIN_BRANCH_ID_SESSION_KEY)
+    if branch_id is None:
+        return None
+    branch = db.session.get(Branch, int(branch_id))
+    if branch is None or not branch.is_active:
+        flask_session.pop(ADMIN_BRANCH_ID_SESSION_KEY, None)
+        return None
+    return int(branch.id)
+
+
+@admin_bp.route("/branch-context", methods=["POST"])
+@admin_required
+@manager_required
+def set_admin_branch_context():
+    if not has_global_admin_data_access():
+        abort(403)
+
+    requested = (request.form.get("branch_id") or "all").strip()
+    if requested.lower() in {"all", ""}:
+        flask_session.pop(ADMIN_BRANCH_ID_SESSION_KEY, None)
+        selected_branch = None
+        selected_branch_id = None
+    else:
+        try:
+            selected_branch_id = int(requested)
+        except (TypeError, ValueError):
+            abort(400)
+        selected_branch = db.session.get(Branch, selected_branch_id)
+        if selected_branch is None or not selected_branch.is_active:
+            abort(404)
+        flask_session[ADMIN_BRANCH_ID_SESSION_KEY] = selected_branch.id
+
+    flask_session[ADMIN_BRANCH_USER_SESSION_KEY] = int(current_user.id)
+    g.admin_branch_scope_id = selected_branch_id
+    g.admin_branch_scope_global = True
+    g.admin_branch_scope_all = selected_branch_id is None
+    g.admin_branch_context_ready = True
+    return jsonify(
+        ok=True,
+        selected_branch_id=selected_branch_id,
+        selected_branch_name=selected_branch.name if selected_branch else "All branches",
+    )
 
 
 def admin_data_scope_label(user=None):
     user = user or current_user
     if has_global_admin_data_access(user):
-        return "All branches"
+        branch_id = _selected_admin_branch_id(user)
+        branch = db.session.get(Branch, branch_id) if branch_id else None
+        return branch.name if branch else "All branches"
     branch = getattr(user, "branch", None)
     if branch:
         return branch.name
@@ -361,7 +528,7 @@ def admin_data_scope_label(user=None):
 
 
 def _scoped_branch_criterion(branch_column, *, include_unassigned=False):
-    if has_global_admin_data_access():
+    if has_global_admin_data_access() and current_admin_branch_id() is None:
         return None
     branch_id = current_admin_branch_id()
     if branch_id is None:
@@ -381,7 +548,10 @@ def scope_query_to_admin_branch(query, branch_column, *, include_unassigned=Fals
 
 def admin_can_access_branch(branch_id, *, include_unassigned=False):
     if has_global_admin_data_access():
-        return True
+        selected_branch_id = current_admin_branch_id()
+        if selected_branch_id is None:
+            return True
+        return branch_id is not None and int(branch_id) == int(selected_branch_id)
     scoped_branch_id = current_admin_branch_id()
     if branch_id is None:
         return include_unassigned or scoped_branch_id is None
@@ -564,6 +734,7 @@ STAFF_ACCESS_PATH_SLUGS = {
     "products": "products",
     "categories": "categories",
     "orders": "orders",
+    "pickup-lookup": "pos",
     "modifications": "orders",
     "reviews": "customers",
     "customers": "customers",
@@ -694,6 +865,10 @@ def admin_access_section_for_request():
     endpoint = request.endpoint or ""
     if endpoint == "admin.dashboard":
         return "dashboard"
+    if endpoint == "admin.kitchen_ticket" and "kds" in staff_portal_access_values(current_user):
+        return "kds"
+    if endpoint == "admin.pickup_lookup" and "orders" in staff_portal_access_values(current_user):
+        return "orders"
     path_parts = [part for part in (request.path or "").strip("/").split("/") if part]
     if not path_parts:
         return "dashboard"
@@ -932,9 +1107,14 @@ def inject_admin_nav():
             "admin_start_endpoint": "admin.dashboard",
             "admin_data_scope": "No admin access",
             "admin_data_scope_global": False,
+            "admin_branch_selector_enabled": False,
+            "admin_branch_options": [],
+            "admin_selected_branch_id": None,
         }
     count = pending_support_message_count()
     order_screen_user = is_order_screen_user(cu)
+    can_select_branch = has_global_admin_data_access(cu)
+    selected_branch_id = current_admin_branch_id(cu)
     return {
         "pending_msgs": count,
         "admin_tier": effective_admin_tier(cu),
@@ -948,6 +1128,13 @@ def inject_admin_nav():
         "admin_start_endpoint": "admin.pos" if order_screen_user else "admin.dashboard",
         "admin_data_scope": admin_data_scope_label(cu),
         "admin_data_scope_global": has_global_admin_data_access(cu),
+        "admin_branch_selector_enabled": can_select_branch,
+        "admin_branch_options": (
+            Branch.query.filter_by(is_active=True).order_by(Branch.name.asc()).all()
+            if can_select_branch
+            else []
+        ),
+        "admin_selected_branch_id": selected_branch_id,
     }
 
 
@@ -963,6 +1150,46 @@ def list_sync_conflicts():
 
 
 # ── Image helper ─────────────────────────────────────────────
+def apply_product_celebration_options(product):
+    if "celebration_options" not in request.form:
+        return
+    personalization = request.form.get("personalization_enabled")
+    product.personalization_enabled = None if personalization == "auto" else personalization == "yes"
+    product.pastry_box_flavour = bool(request.form.get("pastry_box_flavour"))
+    product.bulk_gift_box = bool(request.form.get("bulk_gift_box"))
+    care = {
+        field: (request.form.get(f"care_{field}") or "").strip()
+        for field in ("storage", "serving", "transport")
+    }
+    if any(len(value) > 1200 for value in care.values()):
+        raise ValidationError("Each care instruction can be up to 1,200 characters.")
+    product.care_instructions = {field: value for field, value in care.items() if value} or None
+    if "publish_on" in request.form:
+        try:
+            for field in ("publish_on", "retire_on", "seasonal_from", "seasonal_until"):
+                raw = request.form.get(field)
+                setattr(product, field, date.fromisoformat(raw) if raw else None)
+            price = request.form.get("seasonal_price")
+            product.seasonal_price = Decimal(price).quantize(Decimal("0.01")) if price else None
+        except (ValueError, ArithmeticError) as exc:
+            raise ValidationError("Enter valid catalogue dates and a seasonal price.") from exc
+        if product.publish_on and product.retire_on and product.publish_on >= product.retire_on:
+            raise ValidationError("Retirement must follow publication.")
+        if product.seasonal_price is not None and (
+            not product.seasonal_price.is_finite() or product.seasonal_price <= 0
+            or not product.seasonal_from or not product.seasonal_until or product.seasonal_from > product.seasonal_until
+        ):
+            raise ValidationError("Choose a positive seasonal price and its start and end dates.")
+        if product.publish_on or product.retire_on:
+            today = bakery_local_datetime().date()
+            if product.publish_on and today < product.publish_on or product.retire_on and today >= product.retire_on:
+                product.is_active = False
+    if "production_effort" in request.form:
+        product.production_effort = max(1, min(1000, request.form.get("production_effort", type=int) or 1))
+    if "pickup_holding_instructions" in request.form:
+        product.pickup_holding_instructions = request.form["pickup_holding_instructions"].strip()[:1200] or None
+
+
 def apply_product_image(product):
     image_url = (request.form.get("image_url") or "").strip()
     if image_url:
@@ -1449,12 +1676,62 @@ def refresh_demand_weather():
 @manager_required
 def products():
     search = (request.args.get("q") or "").strip()
+    category_id = request.args.get("category", type=int)
+    sort = request.args.get("sort", "recent")
     get_container().inventory_service.backfill_missing_product_variants()
     query = Product.query
     if search:
-        query = query.filter(Product.name.ilike(f"%{search}%"))
-    products = query.order_by(Product.is_active.desc(), Product.created_at.desc()).all()
-    return render_template("admin/products.html", products=products, search=search)
+        like = f"%{search}%"
+        query = query.outerjoin(Category, Product.category_id == Category.id).filter(
+            or_(
+                Product.name.ilike(like),
+                Product.special_ingredient.ilike(like),
+                Category.name.ilike(like),
+            )
+        )
+    if category_id:
+        query = query.filter_by(category_id=category_id)
+    all_products = Product.query.all()
+    variants_by_product = {}
+    stock_by_product = {}
+    for variant in ProductVariant.query.order_by(ProductVariant.id.asc()).all():
+        variants_by_product.setdefault(variant.product_id, []).append(variant)
+        stock_by_product[variant.product_id] = (
+            stock_by_product.get(variant.product_id, 0) + (variant.stock or 0)
+        )
+    for product in all_products:
+        product._total_stock_cache = stock_by_product.get(product.id, 0)
+    if sort == "name":
+        products = query.order_by(Product.name.asc()).all()
+    elif sort == "stock":
+        products = query.all()
+        products.sort(key=lambda product: (product.total_stock, product.name.casefold()))
+    elif sort == "price":
+        products = query.order_by(Product.base_price.desc(), Product.name.asc()).all()
+    else:
+        sort = "recent"
+        products = query.order_by(Product.is_active.desc(), Product.created_at.desc()).all()
+
+    categories = Category.query.order_by(Category.name.asc()).all()
+    return render_template(
+        "admin/products.html",
+        products=products,
+        search=search,
+        variants_by_product=variants_by_product,
+        categories=categories,
+        category_id=category_id,
+        category_counts={category.id: category.products.count() for category in categories},
+        sort=sort,
+        total_products=len(all_products),
+        active_products=sum(1 for product in all_products if product.is_active),
+        on_floor_units=sum(product.total_stock for product in all_products),
+        preorder_products=sum(
+            1 for product in all_products if product.is_active and product.preorder_required
+        ),
+        low_stock_products=sum(
+            1 for product in all_products if product.is_active and product.total_stock <= 5
+        ),
+    )
 
 
 @admin_bp.route("/products/add", methods=["GET", "POST"])
@@ -1478,7 +1755,7 @@ def add_product():
                 base_price=request.form["base_price"],
                 category_id=request.form.get("category_id", type=int),
                 is_eggless=product_is_eggless_from_form(),
-                is_active=True,
+                is_active=request.form.get("action") != "draft_preview",
                 is_featured=bool(request.form.get("is_featured")),
                 preorder_required=bool(request.form.get("preorder_required")),
                 minimum_notice_hours=max(
@@ -1486,6 +1763,7 @@ def add_product():
                 ),
                 occasion_tags=request.form.get("occasion_tags", ""),
             )
+            apply_product_celebration_options(p)
             apply_product_image(p)
             apply_product_image_framing(p)
             db.session.add(p)
@@ -1498,6 +1776,8 @@ def add_product():
                     request.form.getlist("variant_stock[]"),
                 )
             ]
+            for row, servings in zip(variant_rows, request.form.getlist("variant_servings[]")):
+                row["servings"] = servings
             get_container().inventory_service.sync_product_variants(p, variant_rows)
             sync_product_materials(p)
         except ValidationError as exc:
@@ -1522,6 +1802,9 @@ def add_product():
         )
         for variant in p.variants.all():
             emit_stock_updated(variant, include_customer=True)
+        if request.form.get("action") == "draft_preview":
+            flash("Draft saved for preview.", "success")
+            return redirect(url_for("admin.catalogue_preview", product_id=p.id))
         flash("Product added!", "success")
         return redirect(url_for("admin.products"))
     return render_template(
@@ -1570,6 +1853,7 @@ def edit_product(product_id):
                 1, request.form.get("minimum_notice_hours", type=int) or 24
             )
             p.occasion_tags = request.form.get("occasion_tags", "")
+            apply_product_celebration_options(p)
             apply_product_image(p)
             apply_product_image_framing(p)
             variant_rows = [
@@ -1581,6 +1865,8 @@ def edit_product(product_id):
                     request.form.getlist("variant_stock[]"),
                 )
             ]
+            for row, servings in zip(variant_rows, request.form.getlist("variant_servings[]")):
+                row["servings"] = servings
             get_container().inventory_service.sync_product_variants(p, variant_rows)
             sync_product_materials(p)
         except ValidationError as exc:
@@ -1696,6 +1982,85 @@ def remove_product(product_id):
     return redirect(url_for("admin.products"))
 
 
+@admin_bp.route("/products/bulk-action", methods=["POST"])
+@admin_required
+@manager_required
+def bulk_product_action():
+    action = request.form.get("action")
+    product_ids = [pid for pid in request.form.getlist("product_ids", type=int) if pid]
+    if not product_ids or action not in ("pause", "delete"):
+        flash("Select at least one product to run a bulk action.", "warning")
+        return redirect(url_for("admin.products"))
+
+    products = {
+        p.id: p
+        for p in Product.query.filter(Product.id.in_(product_ids)).all()
+    }
+    audit = get_container().audit_service
+
+    if action == "pause":
+        changed = [p for p in products.values() if p.is_active]
+        for p in changed:
+            p.is_active = False
+        db.session.commit()
+        for p in changed:
+            audit.log(
+                current_user,
+                "product_paused",
+                "Product",
+                p.id,
+                after={"is_active": False},
+                change_summary=f"Product moved offline: {p.name} (bulk)",
+            )
+        if changed:
+            flash(f"{len(changed)} product(s) moved offline.", "info")
+        else:
+            flash("The selected products are already offline.", "warning")
+        return redirect(url_for("admin.products"))
+
+    deleted = 0
+    kept_offline = 0
+    skipped = 0
+    for p in products.values():
+        if p.is_active:
+            skipped += 1
+            continue
+        has_linked_history = any(
+            (
+                p.order_items.count(),
+                p.cart_items.count(),
+                p.wish_items.count(),
+                p.reviews.count(),
+            )
+        )
+        if has_linked_history:
+            kept_offline += 1
+            continue
+        audit.log(
+            current_user,
+            "product_deleted",
+            "Product",
+            p.id,
+            before={"name": p.name, "is_active": p.is_active},
+            change_summary=f"Product deleted: {p.name} (bulk)",
+        )
+        db.session.delete(p)
+        deleted += 1
+    db.session.commit()
+    summary = []
+    if deleted:
+        summary.append(f"{deleted} product(s) deleted.")
+    if kept_offline:
+        summary.append(f"{kept_offline} stayed offline (linked history).")
+    if skipped:
+        summary.append(f"{skipped} active product(s) skipped — pause them first.")
+    if summary:
+        flash(" ".join(summary), "success" if deleted else "warning")
+    else:
+        flash("No products matched this bulk action.", "warning")
+    return redirect(url_for("admin.products"))
+
+
 # ── ORDER MANAGEMENT ─────────────────────────────────────────
 def apply_order_search(query, search):
     if not search:
@@ -1711,6 +2076,161 @@ def apply_order_search(query, search):
     )
 
 
+@admin_bp.route("/payments")
+@admin_required
+@operations_required
+def payments():
+    search = (request.args.get("q") or "").strip()
+    status = (request.args.get("status") or "").strip().upper()
+    base_query = scoped_order_query(
+        Payment.query.join(Order), include_unassigned=True
+    )
+    query = base_query
+    if status:
+        query = query.filter(func.upper(Payment.status) == status)
+    if search:
+        query = query.outerjoin(User, Order.user_id == User.id).filter(
+            or_(
+                Payment.transaction_id.ilike(f"%{search}%"),
+                Order.order_number.ilike(f"%{search}%"),
+                User.name.ilike(f"%{search}%"),
+                User.email.ilike(f"%{search}%"),
+                User.phone.ilike(f"%{search}%"),
+            )
+        )
+    payment_rows = query.order_by(Payment.created_at.desc(), Payment.id.desc()).limit(200).all()
+    summary = {
+        "total": base_query.count(),
+        "successful": base_query.filter(func.upper(Payment.status) == "PAID").count(),
+        "pending": base_query.filter(func.upper(Payment.status).in_(("PENDING", "AUTHORIZED"))).count(),
+        "failed": base_query.filter(func.upper(Payment.status) == "FAILED").count(),
+        "refunded": base_query.filter(func.upper(Payment.status) == "REFUNDED").count(),
+    }
+    return render_template(
+        "admin/payments.html",
+        payments=payment_rows,
+        summary=summary,
+        search=search,
+        status_filter=status,
+    )
+
+
+@admin_bp.route("/payments/<int:payment_id>")
+@admin_required
+@operations_required
+def payment_detail(payment_id):
+    payment = db.get_or_404(Payment, payment_id)
+    order = scoped_order_or_404(payment.order_id, include_unassigned=True)
+    transitions = payment.transitions.order_by(PaymentTransitionLog.created_at.desc()).all()
+    related_refunds = order.refunds.order_by(Refund.timestamp.desc()).all()
+    return render_template(
+        "admin/payment_detail.html",
+        payment=payment,
+        order=order,
+        transitions=transitions,
+        related_refunds=related_refunds,
+    )
+
+
+@admin_bp.route("/refunds")
+@admin_required
+@manager_required
+def refunds():
+    search = (request.args.get("q") or "").strip()
+    status = (request.args.get("status") or "").strip().upper()
+    base_query = scoped_order_query(
+        Refund.query.join(Order), include_unassigned=True
+    )
+    query = base_query
+    if status:
+        query = query.filter(func.upper(Refund.status) == status)
+    if search:
+        query = query.outerjoin(User, Order.user_id == User.id).filter(
+            or_(
+                Order.order_number.ilike(f"%{search}%"),
+                Refund.reason.ilike(f"%{search}%"),
+                User.name.ilike(f"%{search}%"),
+                User.email.ilike(f"%{search}%"),
+                User.phone.ilike(f"%{search}%"),
+            )
+        )
+    refund_rows = query.order_by(Refund.timestamp.desc(), Refund.id.desc()).limit(200).all()
+    summary = {
+        "total": base_query.count(),
+        "amount": base_query.with_entities(func.coalesce(func.sum(Refund.amount), 0)).scalar(),
+        "pending": base_query.filter(func.upper(Refund.status).in_(("PENDING", "PROCESSING"))).count(),
+        "completed": base_query.filter(func.upper(Refund.status) == "COMPLETED").count(),
+        "failed": base_query.filter(func.upper(Refund.status) == "FAILED").count(),
+    }
+    return render_template(
+        "admin/refunds.html",
+        refunds=refund_rows,
+        summary=summary,
+        search=search,
+        status_filter=status,
+    )
+
+
+@admin_bp.route("/refunds/<int:refund_id>")
+@admin_required
+@manager_required
+def refund_detail(refund_id):
+    refund = db.get_or_404(Refund, refund_id)
+    order = scoped_order_or_404(refund.order_id, include_unassigned=True)
+    payment = order.payment
+    transitions = (
+        payment.transitions.order_by(PaymentTransitionLog.created_at.desc()).all()
+        if payment
+        else []
+    )
+    return render_template(
+        "admin/refund_detail.html",
+        refund=refund,
+        order=order,
+        payment=payment,
+        transitions=transitions,
+    )
+
+
+def _order_date_range_args():
+    """Parse `from`/`to` query params into ISO date strings (empty when absent/invalid).
+
+    Order dates are bucketed on the stored UTC date, matching the existing "today"
+    scope convention (``func.date(Order.placed_at) == utcnow().date()``).
+    """
+    from_arg = (request.args.get("from") or "").strip()
+    to_arg = (request.args.get("to") or "").strip()
+    start = end = None
+    try:
+        if from_arg:
+            start = datetime.strptime(from_arg, "%Y-%m-%d").date()
+        if to_arg:
+            end = datetime.strptime(to_arg, "%Y-%m-%d").date()
+    except ValueError:
+        start = end = None
+    if start and end and start > end:
+        start = end = None
+    return (
+        start.isoformat() if start else "",
+        end.isoformat() if end else "",
+        _order_date_range_label(start, end),
+    )
+
+
+def _order_date_range_label(start, end):
+    if start and end:
+        if start == end:
+            return f"{start:%d %b}"
+        if start.year == end.year:
+            return f"{start:%d %b} – {end:%d %b}"
+        return f"{start:%d %b %Y} – {end:%d %b %Y}"
+    if start:
+        return f"From {start:%d %b %Y}"
+    if end:
+        return f"To {end:%d %b %Y}"
+    return "All dates"
+
+
 @admin_bp.route("/orders")
 @admin_required
 @operations_required
@@ -1720,6 +2240,8 @@ def orders():
     search = (request.args.get("q") or "").strip()
     branch_id = request.args.get("branch_id", type=int)
     branch_filter = scoped_branch_or_404(branch_id) if branch_id else None
+    date_from, date_to, date_range_label = _order_date_range_args()
+    has_custom_range = bool(date_from or date_to)
     query = scoped_order_query(
         Order.query.outerjoin(User, Order.user_id == User.id),
         include_unassigned=True,
@@ -1728,10 +2250,14 @@ def orders():
         query = query.filter(Order.branch_id == branch_filter.id)
     if status:
         query = query.filter(Order.status == status)
-    if scope == "today":
+    if not has_custom_range and scope == "today":
         query = query.filter(func.date(Order.placed_at) == utcnow().date())
-    elif scope == "pending":
+    elif not has_custom_range and scope == "pending":
         query = query.filter(Order.status.in_(["PLACED", "PREPARING"]))
+    if date_from:
+        query = query.filter(func.date(Order.placed_at) >= date_from)
+    if date_to:
+        query = query.filter(func.date(Order.placed_at) <= date_to)
     query = apply_order_search(query, search)
     orders = query.order_by(Order.placed_at.desc()).all()
     enrich_orders(orders)
@@ -1753,6 +2279,9 @@ def orders():
         scope_filter=scope,
         search=search,
         branch_filter=branch_filter,
+        date_from=date_from,
+        date_to=date_to,
+        date_range_label=date_range_label,
     )
 
 
@@ -1836,7 +2365,16 @@ def order_detail(order_id):
     return render_template(
         "admin/order_detail.html",
         order=order,
+        pickup_followup_slots=get_container().slot_service.time_slots,
         items=items,
+        alternative_options=(
+            ProductVariant.query.join(Product)
+            .filter(
+                Product.is_active.is_(True), ProductVariant.stock > 0,
+                or_(ProductVariant.branch_id.is_(None), ProductVariant.branch_id == order.branch_id) if order.branch_id else True,
+            )
+            .order_by(Product.name, ProductVariant.name).all()
+        ),
         status_history=order.status_history.order_by(
             OrderStatusHistory.created_at.desc()
         ).limit(8).all(),
@@ -1848,6 +2386,270 @@ def order_detail(order_id):
         order_qr_data_uri=order_qr_data_uri,
         qr_verification_url=qr_verification_url,
     )
+
+
+@admin_bp.get("/orders/<int:order_id>/kitchen-ticket")
+@admin_required
+@operations_required
+def kitchen_ticket(order_id):
+    order = scoped_order_or_404(order_id, include_unassigned=True)
+    return render_template(
+        "admin/kitchen_ticket.html", order=order, items=order.items.all(),
+        packing_checks=fulfillment_checklist(order),
+    )
+
+
+@admin_bp.get("/orders/shortages")
+@admin_required
+@manager_required
+def order_shortages():
+    query = scoped_order_query(
+        Order.query.join(OrderItem, OrderItem.order_id == Order.id).filter(
+            Order.status.notin_(item_resolution_service.CLOSED_STATES),
+            OrderItem.unavailable_offer.isnot(None),
+        ), include_unassigned=True,
+    ).add_entity(OrderItem)
+    rows = []
+    for order, item in query.order_by(Order.delivery_date, Order.placed_at).all():
+        if not item.unavailable_offer or item.unavailable_resolution:
+            continue
+        try:
+            quote = item_resolution_service.quote_resolution(order, item)
+        except ValidationError as exc:
+            rows.append((order, item, None, str(exc)))
+        else:
+            rows.append((order, item, quote, None))
+    return render_template("admin/order_shortages.html", rows=rows)
+
+
+@admin_bp.post("/orders/<int:order_id>/items/<int:item_id>/resolve-shortage")
+@admin_required
+@manager_required
+def resolve_order_shortage(order_id, item_id):
+    scoped_order_or_404(order_id, include_unassigned=True)
+    order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+    item = order.items.filter_by(id=item_id).populate_existing().first_or_404()
+    try:
+        alternative, material_ids = item_resolution_service.apply_resolution(order, item, request.form, current_user.id)
+        db.session.add(Notification(
+            user_id=order.user_id, type="order", title="Unavailable item resolved",
+            message=f"The bakery has updated item #{item.id} in order #{order.order_number}.",
+            link=url_for("customer.order_detail", order_id=order.id, _anchor=f"item-{item.id}"),
+        ))
+        db.session.commit()
+        if alternative:
+            emit_stock_updated(alternative, include_customer=True)
+        for material_id in material_ids:
+            emit_stock_updated(db.session.get(RawMaterial, material_id))
+        from realtime.events import emit_kds_refresh
+
+        emit_kds_refresh(order.branch_id)
+        flash("Item resolution recorded.", "success")
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    except IntegrityError:
+        db.session.rollback()
+        flash("The refund reference is already recorded. Review the order before trying again.", "warning")
+    return redirect(url_for("admin.order_shortages"))
+
+
+@admin_bp.post("/orders/<int:order_id>/items/<int:item_id>/unavailable")
+@admin_required
+@operations_required
+def flag_unavailable_order_item(order_id, item_id):
+    scoped_order_or_404(order_id, include_unassigned=True)
+    order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+    item = order.items.filter_by(id=item_id).populate_existing().first_or_404()
+    if item.unavailable_resolution:
+        abort(409)
+    if order.status in {"DELIVERED", "PICKED_UP", "SERVED", "COMPLETED", "CANCELLED", "REFUNDED", "REFUND_INITIATED"}:
+        abort(409)
+    raw_id = (request.form.get("alternative_id") or "").strip()
+    alternative = db.session.get(ProductVariant, int(raw_id)) if raw_id.isdecimal() else None
+    if raw_id and (
+        not alternative or alternative.id == item.variant_id or not alternative.product.is_active
+        or int(alternative.stock or 0) < item.quantity
+        or (order.branch_id and alternative.branch_id and alternative.branch_id != order.branch_id)
+    ):
+        flash("Enter the variant ID of an available alternative for this branch.", "warning")
+        return redirect(url_for("admin.order_detail", order_id=order.id))
+    offer = {
+        "variant_id": alternative.id if alternative else None,
+        "name": celebration_service.variant_label(alternative) if alternative else None,
+    }
+    if alternative:
+        price = get_container().pricing_service.resolve_product_price(alternative.product, alternative)["price"]
+        offer["price_difference"] = str((price - item.unit_price) * item.quantity)
+    if item.unavailable_offer != offer:
+        if item.unavailable_choice and item.unavailable_choice["action"] == "alternative":
+            previous_difference = (item.unavailable_offer or {}).get("price_difference")
+            price_changed = previous_difference is not None and previous_difference != offer.get("price_difference")
+            if item.unavailable_choice["variant_id"] != offer["variant_id"] or price_changed:
+                item.unavailable_choice = None
+        item.unavailable_offer = offer
+        db.session.add(Notification(
+            user_id=order.user_id, type="order", title="Order item unavailable",
+            message=f"{item.product_name} in order #{order.order_number} is unavailable. Review your options.",
+            link=url_for("customer.order_detail", order_id=order.id, _anchor=f"item-{item.id}"),
+        ))
+        order.mark_status_change()
+        if order.status != "AWAITING_PAYMENT":
+            get_container().notification_engine.create_kitchen_alert(order, refresh=True)
+        db.session.commit()
+        from realtime.events import emit_kds_refresh
+
+        emit_kds_refresh(order.branch_id)
+    flash("The unavailable item and buyer’s instructions are visible on the kitchen ticket.", "success")
+    return redirect(url_for("admin.order_detail", order_id=order.id))
+
+
+@admin_bp.route("/pickup-lookup", methods=["GET", "POST"])
+@admin_required
+@operations_required
+def pickup_lookup():
+    lookup = None
+    if request.method == "POST":
+        query = scoped_order_query()
+        try:
+            lookup = celebration_service.pickup_counter_order(query, request.form, current_user.id)
+        except ValidationError as exc:
+            db.session.rollback()
+            flash(str(exc), "warning")
+            lookup = query.filter_by(
+                collection_code=(request.form.get("collection_code") or "").strip().upper(),
+                fulfillment_type="PICKUP",
+            ).first()
+    return render_template(
+        "shared/pickup_lookup.html", lookup=lookup, base_template="admin/base_admin.html",
+        collected_at=celebration_service.pickup_collection_time(lookup),
+    )
+
+
+@admin_bp.post("/orders/<int:order_id>/confirm-gift-payment")
+@admin_required
+@manager_required
+def confirm_gift_payment(order_id):
+    scoped_order_or_404(order_id, include_unassigned=True)
+    order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+    if not (order.gift_details or order.bulk_destinations):
+        abort(404)
+    reference = (request.form.get("transaction_reference") or "").strip()
+    return_url = url_for("admin.order_detail", order_id=order.id)
+    if order.status != "AWAITING_PAYMENT" or not order.payment or order.payment_status != "PENDING":
+        flash("This order no longer has a pending payment.", "warning")
+        return redirect(return_url)
+    try:
+        amount = Decimal(request.form.get("verified_amount", ""))
+    except ArithmeticError:
+        amount = None
+    if amount is None or not amount.is_finite() or amount != order.total or not reference or len(reference) > 100:
+        flash("Enter the verified payment reference and the full amount received.", "warning")
+        return redirect(return_url)
+    if Payment.query.filter_by(transaction_id=reference, status="PAID").first():
+        flash("This transaction reference is already assigned to a paid order.", "warning")
+        return redirect(return_url)
+
+    order.payment.gateway_name = "manual_gift_reconciliation"
+    order.payment.transaction_id = reference
+    order.payment.transition_to("PAID", actor_id=current_user.id, reason="externally_verified_gift_payment")
+    link = order.payment_links.filter_by(purpose="ORDER", status="PENDING").first()
+    if link:
+        link.status = "PAID"
+        link.gateway_reference = reference
+    container = get_container()
+    if container.customer_risk_service.order_needs_manual_approval(order.customer):
+        order.status = "ON_HOLD"
+        order.mark_status_change()
+        db.session.add(OrderStatusHistory(
+            order_id=order.id, previous_status="AWAITING_PAYMENT", new_status="ON_HOLD",
+            updated_by=current_user.id, update_source="admin",
+            internal_note="Payment verified. Customer risk approval pending.",
+        ))
+        db.session.commit()
+    else:
+        container.notification_engine.create_kitchen_alert(order)
+        container.order_service.update_order_status(order.id, "PLACED", actor_id=current_user.id)
+    try:
+        send_order_placed_email(order)
+        if order.bulk_destinations and order.status == "PLACED":
+            for index, recipient in enumerate(order.bulk_destinations):
+                send_gift_delivery_update(order, "PLACED", recipient, recipient_index=index)
+    except Exception:
+        current_app.logger.exception("Gift payment receipt could not be queued for order %s", order.id)
+    flash("Payment confirmed.", "success")
+    return redirect(return_url)
+
+
+@admin_bp.get("/orders/<int:order_id>/dispatch")
+@admin_required
+@operations_required
+def bulk_dispatch(order_id):
+    order = scoped_order_or_404(order_id, include_unassigned=True)
+    if not order.bulk_destinations:
+        abort(404)
+    labels = request.args.get("view") == "labels"
+    return render_template("admin/bulk_dispatch.html", order=order, labels=labels), 200, {"Cache-Control": "private, no-store"}
+
+
+@admin_bp.get("/orders/<int:order_id>/dispatch-exceptions")
+@admin_required
+@operations_required
+def bulk_exceptions(order_id):
+    order = scoped_order_or_404(order_id, include_unassigned=True)
+    if not order.bulk_destinations:
+        abort(404)
+    return render_template("admin/bulk_exceptions.html", order=order)
+
+
+@admin_bp.post("/orders/<int:order_id>/bulk-destinations/<int:index>")
+@admin_required
+@operations_required
+def update_bulk_destination(order_id, index):
+    scoped_order_or_404(order_id, include_unassigned=True)
+    order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+    destinations = order.bulk_destinations or []
+    if index >= len(destinations):
+        abort(404)
+    transitions = {
+        "PENDING": {"OUT_FOR_DELIVERY"}, "OUT_FOR_DELIVERY": {"DELIVERED", "DELIVERY_ATTEMPTED"},
+        "DELIVERY_ATTEMPTED": {"OUT_FOR_DELIVERY"},
+    }
+    recipient = destinations[index]
+    if (
+        order.payment_status != "PAID"
+        or order.status not in {"PACKED", "READY_FOR_DISPATCH", "OUT_FOR_DELIVERY"}
+        or request.form.get("status") not in transitions.get(recipient["status"], set())
+    ):
+        abort(409)
+    status = request.form["status"]
+    destinations = list(destinations)
+    if recipient["status"] == "DELIVERY_ATTEMPTED" and request.form.get("address_line1"):
+        address = {key: (request.form.get(key) or "").strip() for key in ("address_line1", "address_line2", "city", "pincode")}
+        if (not address["city"] or not re.fullmatch(r"[0-9]{6}", address["pincode"])
+            or len(address["address_line1"]) > 255 or len(address["address_line2"]) > 255 or len(address["city"]) > 100):
+            flash("Enter a valid address and PIN code.", "warning")
+            return redirect(url_for("admin.bulk_exceptions", order_id=order.id))
+        result = get_container().delivery_zone_service.check_serviceability(
+            branch_id=order.branch_id, pincode=address["pincode"], address_line1=address["address_line1"],
+            address_line2=address["address_line2"], city=address["city"],
+            order_subtotal=order.subtotal / len(destinations),
+        )
+        if not result.serviceable or Decimal(str(result.delivery_fee or 0)) != Decimal(str(recipient["fee"])):
+            flash("The corrected address must be serviceable at the approved delivery fee.", "warning")
+            return redirect(url_for("admin.bulk_exceptions", order_id=order.id))
+        recipient = {**recipient, **address}
+    attempts = [*recipient.get("attempts", []), {"status": status, "at": utcnow().isoformat()}]
+    destinations[index] = {**recipient, "status": status, "attempts": attempts}
+    order.bulk_destinations = destinations
+    order.mark_status_change()
+    db.session.commit()
+    try:
+        send_gift_delivery_update(order, status, recipient, recipient_index=index)
+    except Exception:
+        current_app.logger.exception("Bulk delivery update failed for order %s", order.id)
+    flash("Recipient delivery updated.", "success")
+    return redirect(url_for("admin.order_detail", order_id=order.id))
 
 
 @admin_bp.route("/orders/<int:order_id>/update-status", methods=["POST"])
@@ -1923,6 +2725,8 @@ def update_order_status(order_id):
 @operations_required
 def assign_delivery(order_id):
     order = scoped_order_or_404(order_id, include_unassigned=True)
+    if order.bulk_destinations or (order.gift_details and order.payment_status != "PAID"):
+        abort(409)
     agent_id = request.form.get("agent_id", type=int)
     agent = scoped_agent_or_404(agent_id)
     abort_if_no_branch_access(order.branch_id, include_unassigned=True)
@@ -2000,6 +2804,7 @@ def _emit_reversal_side_effects(result):
 @manager_required
 def cancel_or_refund_order(order_id):
     order = scoped_order_or_404(order_id, include_unassigned=True)
+    order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
     action = (request.form.get("action") or "cancel").strip().lower()
     reason = (request.form.get("reason") or "").strip()
     reverse_stock = (request.form.get("stock_handling") or "").strip() == "reverse"
@@ -2155,10 +2960,15 @@ def reviews():
     attention_by_id = {
         review.id: review_needs_attention(review) for review in review_rows
     }
+    rating_breakdown = {
+        rating: sum(1 for review in review_rows if int(review.rating or 0) == rating)
+        for rating in range(5, 0, -1)
+    }
     return render_template(
         "admin/reviews.html",
         reviews=review_rows,
         attention_by_id=attention_by_id,
+        rating_breakdown=rating_breakdown,
         branch_filter=branch_filter,
     )
 
@@ -3322,6 +4132,15 @@ def toggle_supplier_status(supplier_id):
     return redirect(url_for("admin.suppliers"))
 
 
+def _delivery_cash_advance_status(agent, target_status):
+    """Best-effort status advance; never let a workflow marker break a write."""
+    service = get_container().delivery_cash_service
+    try:
+        service.set_cash_status(agent, target_status, actor_id=current_user.id)
+    except ValidationError:
+        pass
+
+
 @admin_bp.route("/delivery-cash")
 @admin_required
 @manager_required
@@ -3340,9 +4159,9 @@ def delivery_cash_ledger():
     accessible_agent_ids = {agent.id for agent in agents}
     if selected_agent_id and selected_agent_id not in accessible_agent_ids:
         abort(403)
-    balances = get_container().delivery_cash_service.agent_balances(
-        [agent.id for agent in agents]
-    )
+    service = get_container().delivery_cash_service
+    balances = service.agent_balances([agent.id for agent in agents])
+    summaries = {agent.id: service.agent_summary(agent.id) for agent in agents}
     ledger_query = (
         DeliveryCashLedger.query.options(
             selectinload(DeliveryCashLedger.agent),
@@ -3371,10 +4190,196 @@ def delivery_cash_ledger():
         "admin/delivery_cash_ledger.html",
         agents=agents,
         balances=balances,
+        summaries=summaries,
         entries=entries,
         selected_agent_id=selected_agent_id,
         total_outstanding=total_outstanding,
     )
+
+
+def _delivery_cash_collectable_orders(agent_id, limit=60):
+    """COD orders assigned to the rider that still have cash outstanding."""
+    service = get_container().delivery_cash_service
+    orders = (
+        Order.query.options(selectinload(Order.delivery))
+        .join(Delivery, Delivery.order_id == Order.id)
+        .filter(
+            Delivery.agent_id == agent_id,
+            func.upper(Order.payment_method) == "COD",
+        )
+        .order_by(Order.placed_at.desc(), Order.id.desc())
+        .limit(limit)
+        .all()
+    )
+    collectable = []
+    for order in orders:
+        remaining = service.order_remaining_due(order, agent_id)
+        if remaining > 0:
+            collectable.append(
+                {
+                    "order": order,
+                    "due": Decimal(str(order.total or 0)),
+                    "collected": service.order_collected_total(order.id, agent_id),
+                    "remaining": remaining,
+                }
+            )
+    return collectable
+
+
+def _parse_cash_datetime(value, field_label="date"):
+    if not value:
+        return None
+    raw = str(value).strip()
+    for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    raise ValidationError(f"Please enter a valid {field_label}.")
+
+
+@admin_bp.route("/delivery-cash/<int:agent_id>")
+@admin_required
+@manager_required
+def delivery_cash_agent(agent_id):
+    agent = scoped_agent_or_404(agent_id)
+    service = get_container().delivery_cash_service
+    summary = service.agent_summary(agent.id)
+    current_status = (agent.cash_status or "COLLECTION_PENDING").upper()
+
+    action_filter = (request.args.get("action") or "").strip()
+    status_filter = (request.args.get("status") or "").strip().upper()
+    order_filter = (request.args.get("order") or "").strip()
+    start_date = request.args.get("start_date") or ""
+    end_date = request.args.get("end_date") or ""
+
+    query = (
+        DeliveryCashLedger.query.options(
+            selectinload(DeliveryCashLedger.order),
+            selectinload(DeliveryCashLedger.recorder),
+            selectinload(DeliveryCashLedger.verifier),
+        )
+        .filter(DeliveryCashLedger.agent_id == agent.id)
+    )
+    if action_filter in CASH_LEDGER_ACTION_LABELS:
+        query = query.filter(DeliveryCashLedger.action == action_filter)
+    if status_filter in CASH_ENTRY_STATUS_LABELS:
+        query = query.filter(DeliveryCashLedger.status == status_filter)
+    if order_filter:
+        query = query.join(Order, Order.id == DeliveryCashLedger.order_id).filter(
+            Order.order_number.ilike(f"%{order_filter}%")
+        )
+    if start_date:
+        try:
+            start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+            query = query.filter(DeliveryCashLedger.created_at >= start_dt)
+        except ValueError:
+            pass
+    if end_date:
+        try:
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
+            query = query.filter(DeliveryCashLedger.created_at < end_dt)
+        except ValueError:
+            pass
+    entries = (
+        query.order_by(
+            DeliveryCashLedger.created_at.desc(),
+            DeliveryCashLedger.id.desc(),
+        )
+        .limit(300)
+        .all()
+    )
+
+    return render_template(
+        "admin/delivery_cash_agent.html",
+        agent=agent,
+        summary=summary,
+        current_status=current_status,
+        status_choices=CASH_ACCOUNT_STATUSES,
+        action_choices=list(CASH_LEDGER_ACTION_LABELS.items()),
+        entry_statuses=list(CASH_ENTRY_STATUS_LABELS.items()),
+        entries=entries,
+        collectable_orders=_delivery_cash_collectable_orders(agent.id),
+        filters={
+            "action": action_filter,
+            "status": status_filter,
+            "order": order_filter,
+            "start_date": start_date,
+            "end_date": end_date,
+        },
+    )
+
+
+@admin_bp.route("/delivery-cash/<int:agent_id>/collect", methods=["POST"])
+@admin_required
+@manager_required
+def delivery_cash_collect(agent_id):
+    agent = scoped_agent_or_404(agent_id)
+    service = get_container().delivery_cash_service
+    order_id = request.form.get("order_id", type=int)
+    order_number = (request.form.get("order_number") or "").strip()
+    order = None
+    if order_id:
+        order = db.session.get(Order, order_id)
+    elif order_number:
+        order = Order.query.filter_by(order_number=order_number).first()
+    if order is None:
+        flash("Select a valid order to record this collection.", "danger")
+        return redirect(url_for("admin.delivery_cash_agent", agent_id=agent.id))
+    abort_if_no_branch_access(order.branch_id, include_unassigned=True)
+    if (order.payment_method or "").upper() != "COD":
+        flash("Only cash-on-delivery orders can be collected here.", "danger")
+        return redirect(url_for("admin.delivery_cash_agent", agent_id=agent.id))
+
+    try:
+        amount = service._decimal(request.form.get("amount"), label="collected amount")
+        remaining = service.order_remaining_due(order, agent.id)
+        if remaining <= 0:
+            raise ValidationError("This order has already been fully collected.")
+        if amount > remaining:
+            raise ValidationError(
+                f"Collected amount cannot exceed the remaining due of ₹{remaining}."
+            )
+        transaction_ref = (request.form.get("transaction_ref") or "").strip() or (
+            f"COLLECT-{order.id}-{uuid4().hex[:12]}"
+        )
+        service.record_cod_collection(
+            agent_id=agent.id,
+            order_id=order.id,
+            amount=amount,
+            payment_mode="CASH",
+            actor_id=current_user.id,
+            transaction_ref=transaction_ref,
+            order_due=order.total,
+            notes=request.form.get("notes", ""),
+        )
+        if amount >= remaining:
+            payment = order.payment
+            if payment is None:
+                payment = Payment(order_id=order.id, amount=order.total)
+                db.session.add(payment)
+            payment.amount = Decimal(str(order.total or 0))
+            payment.method = "COD_CASH"
+            payment.transaction_id = payment.transaction_id or transaction_ref
+            if (order.payment_status or "").upper() != "PAID":
+                payment.transition_to(
+                    "PAID", actor_id=current_user.id, reason="admin_cash_collection"
+                )
+        changed = remaining - amount
+        if changed > 0:
+            _delivery_cash_advance_status(agent, "PARTIALLY_COLLECTED")
+        else:
+            _delivery_cash_advance_status(agent, "COLLECTED")
+        db.session.commit()
+        flash(f"Cash collection recorded for {agent.name}.", "success")
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("delivery_cash_collect_failed agent_id=%s", agent.id)
+        flash("Unable to record this collection right now.", "danger")
+    return redirect(url_for("admin.delivery_cash_agent", agent_id=agent.id))
 
 
 @admin_bp.route("/delivery-cash/<int:agent_id>/handover", methods=["POST"])
@@ -3382,19 +4387,64 @@ def delivery_cash_ledger():
 @manager_required
 def delivery_cash_handover(agent_id):
     agent = scoped_agent_or_404(agent_id)
+    verification = (request.form.get("verification_status") or "verified").strip().lower()
+    verified = verification != "pending"
     try:
         get_container().delivery_cash_service.record_handover(
             agent_id=agent.id,
             amount=request.form.get("amount"),
             actor_id=current_user.id,
             notes=request.form.get("notes", ""),
+            received_by=request.form.get("received_by", ""),
+            reference=request.form.get("reference", ""),
+            verified=verified,
+            transaction_ref=(request.form.get("transaction_ref") or "").strip() or None,
         )
         db.session.commit()
         flash(f"Cash handover recorded for {agent.name}.", "success")
     except ValidationError as exc:
         db.session.rollback()
         flash(str(exc), "danger")
-    return redirect(url_for("admin.delivery_cash_ledger", agent_id=agent.id))
+    return redirect(url_for("admin.delivery_cash_agent", agent_id=agent.id))
+
+
+@admin_bp.route("/delivery-cash/entry/<int:entry_id>/verify", methods=["POST"])
+@admin_required
+@manager_required
+def delivery_cash_verify(entry_id):
+    entry = db.session.get(DeliveryCashLedger, entry_id)
+    if entry is None:
+        abort(404)
+    agent = scoped_agent_or_404(entry.agent_id)
+    try:
+        get_container().delivery_cash_service.verify_handover(
+            entry_id, actor_id=current_user.id
+        )
+        db.session.commit()
+        flash("Cash handover verified.", "success")
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+    return redirect(url_for("admin.delivery_cash_agent", agent_id=agent.id))
+
+
+@admin_bp.route("/delivery-cash/<int:agent_id>/status", methods=["POST"])
+@admin_required
+@manager_required
+def delivery_cash_status(agent_id):
+    agent = scoped_agent_or_404(agent_id)
+    try:
+        get_container().delivery_cash_service.set_cash_status(
+            agent,
+            request.form.get("status"),
+            actor_id=current_user.id,
+        )
+        db.session.commit()
+        flash("Cash status updated.", "success")
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+    return redirect(url_for("admin.delivery_cash_agent", agent_id=agent.id))
 
 
 @admin_bp.route("/delivery-cash/<int:agent_id>/recover", methods=["POST"])
@@ -3415,7 +4465,7 @@ def delivery_cash_recover(agent_id):
     except ValidationError as exc:
         db.session.rollback()
         flash(str(exc), "danger")
-    return redirect(url_for("admin.delivery_cash_ledger", agent_id=agent.id))
+    return redirect(url_for("admin.delivery_cash_agent", agent_id=agent.id))
 
 def normalize_vendor_payment_method(value):
     method = (value or "").strip().upper()
@@ -4142,8 +5192,20 @@ def record_purchase_payment(order_id):
 @manager_required
 def delivery_settings():
     service = get_container().delivery_zone_service
+    active_branch_id = current_admin_branch_id()
     if request.method == "POST":
-        branch_id = request.form.get("branch_id", type=int)
+        requested_branch_id = request.form.get("branch_id", type=int)
+        if (
+            has_global_admin_data_access()
+            and active_branch_id is not None
+            and requested_branch_id not in (None, active_branch_id)
+        ):
+            abort(403)
+        branch_id = (
+            active_branch_id
+            if active_branch_id is not None
+            else requested_branch_id
+        )
         if branch_id:
             scoped_branch_or_404(branch_id)
         before = {}
@@ -4153,6 +5215,8 @@ def delivery_settings():
             "free_radius_km": float(setting.free_radius_km or 0),
             "min_order_value": float(setting.min_order_value or 0),
             "extra_fee": float(setting.extra_fee or 0),
+            "store_latitude": float(setting.store_latitude) if setting.store_latitude is not None else None,
+            "store_longitude": float(setting.store_longitude) if setting.store_longitude is not None else None,
             "is_delivery_enabled": bool(setting.is_delivery_enabled),
             "is_pickup_enabled": bool(setting.is_pickup_enabled),
         }
@@ -4160,6 +5224,12 @@ def delivery_settings():
         setting.free_radius_km = Decimal(str(request.form.get("free_radius_km") or 3))
         setting.min_order_value = Decimal(str(request.form.get("min_order_value") or 0))
         setting.extra_fee = Decimal(str(request.form.get("extra_fee") or 0))
+        setting.store_latitude = parse_coordinate(
+            (request.form.get("store_latitude") or "").strip(), -90, 90
+        )
+        setting.store_longitude = parse_coordinate(
+            (request.form.get("store_longitude") or "").strip(), -180, 180
+        )
         setting.is_delivery_enabled = bool(request.form.get("is_delivery_enabled"))
         setting.is_pickup_enabled = bool(request.form.get("is_pickup_enabled"))
 
@@ -4194,6 +5264,8 @@ def delivery_settings():
                 "free_radius_km": float(setting.free_radius_km or 0),
                 "min_order_value": float(setting.min_order_value or 0),
                 "extra_fee": float(setting.extra_fee or 0),
+                "store_latitude": float(setting.store_latitude) if setting.store_latitude is not None else None,
+                "store_longitude": float(setting.store_longitude) if setting.store_longitude is not None else None,
                 "paid_band_fee": float(paid_fee or 0),
             },
             branch_id=branch_id,
@@ -4203,7 +5275,16 @@ def delivery_settings():
         flash("Delivery settings saved.", "success")
         return redirect(url_for("admin.delivery_settings"))
 
-    branch_id = request.args.get("branch_id", type=int)
+    requested_branch_id = request.args.get("branch_id", type=int)
+    if (
+        has_global_admin_data_access()
+        and active_branch_id is not None
+        and requested_branch_id not in (None, active_branch_id)
+    ):
+        abort(403)
+    branch_id = (
+        active_branch_id if active_branch_id is not None else requested_branch_id
+    )
     branches = scoped_branch_query(Branch.query).order_by(Branch.name.asc()).all()
     if not branch_id and branches:
         branch_id = branches[0].id
@@ -4282,6 +5363,2135 @@ def add_delivery_pincode_rule():
     return redirect(url_for("admin.delivery_settings", branch_id=branch_id))
 
 
+DELIVERY_ACTIVE_STATUSES = (
+    "PLACED",
+    "CONFIRMED",
+    "PREPARING",
+    "PACKED",
+    "READY_FOR_PICKUP",
+    "OUT_FOR_DELIVERY",
+)
+
+DELIVERY_LIST_STATUSES = DELIVERY_ACTIVE_STATUSES + ("DELIVERED", "CANCELLED", "REFUNDED")
+
+
+def _delivery_branch_choices():
+    return scoped_branch_query(Branch.query).order_by(Branch.name.asc()).all()
+
+
+def _resolve_delivery_branch_id(requested_branch_id=None):
+    """Resolve the branch used by delivery management pages, mirroring settings scoping."""
+    active_branch_id = current_admin_branch_id()
+    if (
+        has_global_admin_data_access()
+        and active_branch_id is not None
+        and requested_branch_id not in (None, active_branch_id)
+    ):
+        abort(403)
+    branch_id = active_branch_id if active_branch_id is not None else requested_branch_id
+    branches = _delivery_branch_choices()
+    if not branch_id and branches:
+        branch_id = branches[0].id
+    if branch_id:
+        scoped_branch_or_404(branch_id)
+    return branch_id, branches
+
+
+@admin_bp.route("/delivery")
+@admin_required
+@manager_required
+def delivery_overview():
+    today = datetime.utcnow().date()
+    day_start = datetime.combine(today, time.min)
+    delivery_orders = scoped_order_query().filter(Order.fulfillment_type == "DELIVERY")
+    todays_orders = delivery_orders.filter(Order.placed_at >= day_start)
+
+    delivered_today = todays_orders.filter(Order.status == "DELIVERED")
+    fees_today = delivered_today.with_entities(
+        func.coalesce(func.sum(Order.delivery_charge), 0)
+    ).scalar()
+
+    stats = {
+        "today_orders": todays_orders.count(),
+        "in_progress": delivery_orders.filter(
+            Order.status.in_(DELIVERY_ACTIVE_STATUSES)
+        ).count(),
+        "out_for_delivery": delivery_orders.filter(
+            Order.status == "OUT_FOR_DELIVERY"
+        ).count(),
+        "delivered_today": delivered_today.count(),
+        "delivery_fees_today": float(fees_today or 0),
+    }
+
+    agents = scoped_agent_query(DeliveryAgent.query).all()
+    available = busy = offline = 0
+    for agent in agents:
+        open_deliveries = agent.deliveries.filter(Delivery.status != "DELIVERED").count()
+        agent.open_delivery_count = open_deliveries
+        if agent.user and agent.user.is_active:
+            if open_deliveries:
+                busy += 1
+            else:
+                available += 1
+        else:
+            offline += 1
+    stats["riders_available"] = available
+    stats["riders_busy"] = busy
+    stats["riders_offline"] = offline
+
+    recent = delivery_orders.order_by(Order.placed_at.desc()).limit(10).all()
+    return render_template(
+        "admin/delivery_overview.html",
+        stats=stats,
+        recent=recent,
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/orders")
+@admin_required
+@manager_required
+def delivery_orders():
+    status_filter = (request.args.get("status") or "").strip().upper()
+    query = scoped_order_query().filter(Order.fulfillment_type == "DELIVERY")
+    if status_filter in DELIVERY_LIST_STATUSES:
+        query = query.filter(Order.status == status_filter)
+    orders = query.order_by(Order.placed_at.desc()).limit(200).all()
+    status_choices = [
+        ("", "All statuses"),
+        *[
+            (status, ORDER_STATUS_LABELS.get(status, status.replace("_", " ").title()))
+            for status in DELIVERY_LIST_STATUSES
+        ],
+    ]
+    return render_template(
+        "admin/delivery_orders.html",
+        orders=orders,
+        status_filter=status_filter,
+        status_choices=status_choices,
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/zones", methods=["GET", "POST"])
+@admin_required
+@manager_required
+def delivery_zones():
+    if request.method == "POST":
+        branch_id = _resolve_delivery_branch_id(
+            request.form.get("branch_id", type=int)
+        )[0]
+        action = (request.form.get("action") or "create").strip().lower()
+        if action == "delete":
+            band = db.session.get(
+                DeliveryDistanceBand, request.form.get("band_id", type=int) or 0
+            )
+            if band is None:
+                abort(404)
+            abort_if_no_branch_access(band.branch_id, include_unassigned=True)
+            db.session.delete(band)
+            db.session.commit()
+            flash("Delivery zone removed.", "success")
+            return redirect(
+                url_for("admin.delivery_zones", branch_id=band.branch_id)
+            )
+
+        if branch_id is None:
+            flash("Select a branch before adding a delivery zone.", "danger")
+            return redirect(url_for("admin.delivery_zones"))
+        try:
+            min_km = Decimal(str(request.form.get("min_distance_km") or "0"))
+            max_km = Decimal(str(request.form.get("max_distance_km")))
+            fee = Decimal(str(request.form.get("delivery_fee") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            flash("Enter valid distance and fee values.", "danger")
+            return redirect(url_for("admin.delivery_zones", branch_id=branch_id))
+        if max_km <= min_km:
+            flash("Maximum distance must be greater than the minimum.", "danger")
+            return redirect(url_for("admin.delivery_zones", branch_id=branch_id))
+
+        band = DeliveryDistanceBand(
+            branch_id=branch_id,
+            min_distance_km=min_km,
+            max_distance_km=max_km,
+            delivery_fee=fee,
+            is_active=True,
+        )
+        db.session.add(band)
+        db.session.flush()
+        get_container().audit_service.log(
+            current_user,
+            "delivery_zone_changed",
+            "DeliveryDistanceBand",
+            band.id,
+            after={
+                "min_distance_km": float(min_km),
+                "max_distance_km": float(max_km),
+                "delivery_fee": float(fee),
+            },
+            branch_id=branch_id,
+            change_summary="Delivery zone added.",
+        )
+        db.session.commit()
+        flash("Delivery zone added.", "success")
+        return redirect(url_for("admin.delivery_zones", branch_id=branch_id))
+
+    branch_id, branches = _resolve_delivery_branch_id(
+        request.args.get("branch_id", type=int)
+    )
+    bands = (
+        DeliveryDistanceBand.query.filter_by(branch_id=branch_id)
+        .order_by(DeliveryDistanceBand.min_distance_km.asc())
+        .all()
+        if branch_id
+        else []
+    )
+    return render_template(
+        "admin/delivery_zones.html",
+        branches=branches,
+        selected_branch_id=branch_id,
+        bands=bands,
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/personnel")
+@admin_required
+@manager_required
+def delivery_personnel():
+    agents = (
+        scoped_agent_query(DeliveryAgent.query).order_by(DeliveryAgent.name.asc()).all()
+    )
+    balances = get_container().delivery_cash_service.agent_balances(
+        [agent.id for agent in agents]
+    )
+    for agent in agents:
+        agent.open_delivery_count = agent.deliveries.filter(
+            Delivery.status != "DELIVERED"
+        ).count()
+        agent.completed_delivery_count = agent.deliveries.filter(
+            Delivery.status == "DELIVERED"
+        ).count()
+        agent.cash_balance = balances.get(agent.id, Decimal("0.00"))
+
+    stats = {
+        "total": len(agents),
+        "active": sum(1 for a in agents if a.user and a.user.is_active),
+        "available": sum(
+            1
+            for a in agents
+            if a.user and a.user.is_active and not a.open_delivery_count
+        ),
+        "busy": sum(
+            1 for a in agents if a.user and a.user.is_active and a.open_delivery_count
+        ),
+    }
+    return render_template(
+        "admin/delivery_personnel.html",
+        agents=agents,
+        stats=stats,
+        branches=scoped_branch_query().order_by(Branch.name.asc()).all(),
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+def _safe_internal_redirect(target, default_endpoint):
+    target = (target or "").strip()
+    if target.startswith("/") and not target.startswith("//") and "://" not in target:
+        return target
+    return url_for(default_endpoint)
+
+
+def _validate_branch_assignment(branch_value):
+    branch_value = (branch_value or "").strip()
+    if not branch_value:
+        return None
+    try:
+        branch_id = int(branch_value)
+    except (TypeError, ValueError):
+        raise ValidationError("Invalid branch selected.")
+    branch = Branch.query.filter_by(id=branch_id, is_active=True).first()
+    if branch is None:
+        raise ValidationError("Selected branch is not available.")
+    return branch
+
+
+@admin_bp.route("/delivery/personnel/<int:agent_id>/edit", methods=["POST"])
+@admin_required
+@owner_required
+def edit_personnel_agent(agent_id):
+    agent = scoped_agent_or_404(agent_id)
+    name = (request.form.get("name") or "").strip()
+    phone = (request.form.get("phone") or "").strip()
+    if len(name) < 2:
+        flash("Rider name must be at least 2 characters.", "danger")
+        return redirect(url_for("admin.delivery_personnel"))
+    if not phone:
+        flash("Phone number is required.", "danger")
+        return redirect(url_for("admin.delivery_personnel"))
+    try:
+        branch = _validate_branch_assignment(request.form.get("branch_id"))
+    except ValidationError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("admin.delivery_personnel"))
+
+    before = {"name": agent.name, "phone": agent.phone, "branch_id": agent.branch_id}
+    agent.name = name
+    agent.phone = phone
+    agent.branch_id = branch.id if branch else None
+    if agent.user:
+        agent.user.name = name
+        agent.user.phone = phone
+        if branch is not None:
+            agent.user.branch_id = branch.id
+    db.session.commit()
+    get_container().audit_service.log(
+        current_user,
+        "user_profile_updated",
+        "DeliveryAgent",
+        agent.id,
+        before=before,
+        after={"name": agent.name, "phone": agent.phone, "branch_id": agent.branch_id},
+        change_summary=f"Rider updated: {agent.name}",
+    )
+    flash(f"Rider {agent.name} updated.", "success")
+    return redirect(url_for("admin.delivery_personnel"))
+
+
+def _apply_agent_status(agent, status):
+    if agent.user is None:
+        flash("This delivery profile is not linked to a login account yet.", "danger")
+        return False
+    previous_active = agent.user.is_active
+    if status == "offline":
+        agent.user.is_active = False
+        agent.availability = False
+        label = "Offline"
+    elif status == "busy":
+        agent.user.is_active = True
+        agent.availability = False
+        label = "Busy"
+    else:
+        agent.user.is_active = True
+        agent.availability = True
+        label = "Available"
+    db.session.commit()
+    get_container().audit_service.log(
+        current_user,
+        "user_access_changed",
+        "User",
+        agent.user.id,
+        before={"is_active": previous_active, "role": agent.user.role},
+        after={"is_active": agent.user.is_active, "role": agent.user.role},
+        change_summary=f"Delivery status set to {label} for {agent.name}",
+    )
+    flash(f"{agent.name} is now {label}.", "success")
+    return True
+
+
+@admin_bp.route("/delivery/personnel/<int:agent_id>/status", methods=["POST"])
+@admin_required
+@owner_required
+def change_personnel_agent_status(agent_id):
+    agent = scoped_agent_or_404(agent_id)
+    status = (request.form.get("status") or "").strip().lower()
+    if status not in {"available", "busy", "offline"}:
+        flash("Invalid status selected.", "danger")
+        return redirect(url_for("admin.delivery_personnel"))
+    _apply_agent_status(agent, status)
+    return redirect(url_for("admin.delivery_personnel"))
+
+
+@admin_bp.route("/delivery/personnel/<int:agent_id>/branch", methods=["POST"])
+@admin_required
+@owner_required
+def assign_personnel_agent_branch(agent_id):
+    agent = scoped_agent_or_404(agent_id)
+    try:
+        branch = _validate_branch_assignment(request.form.get("branch_id"))
+    except ValidationError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("admin.delivery_personnel"))
+
+    before = {"branch_id": agent.branch_id}
+    agent.branch_id = branch.id if branch else None
+    if agent.user:
+        agent.user.branch_id = branch.id if branch else None
+    db.session.commit()
+    get_container().audit_service.log(
+        current_user,
+        "user_profile_updated",
+        "DeliveryAgent",
+        agent.id,
+        before=before,
+        after={"branch_id": agent.branch_id},
+        change_summary=f"Rider assigned to branch: {branch.name if branch else 'Unassigned'}",
+    )
+    flash(
+        f"{agent.name} assigned to {branch.name if branch else 'no branch'}.",
+        "success",
+    )
+    return redirect(url_for("admin.delivery_personnel"))
+
+
+def _delivery_decimal(value, default="0"):
+    try:
+        return Decimal(str(value if value not in (None, "") else default))
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal(str(default))
+
+
+def _delivery_clock(value):
+    try:
+        return datetime.strptime((value or "").strip(), "%H:%M").time()
+    except (TypeError, ValueError):
+        return None
+
+
+@admin_bp.route("/delivery/pricing", methods=["GET", "POST"])
+@admin_required
+@manager_required
+def delivery_pricing():
+    pricing_service = get_container().delivery_pricing_service
+    if request.method == "POST":
+        branch_id = _resolve_delivery_branch_id(
+            request.form.get("branch_id", type=int)
+        )[0]
+        if branch_id is None:
+            flash("Select a branch before configuring delivery pricing.", "danger")
+            return redirect(url_for("admin.delivery_pricing"))
+        action = (request.form.get("action") or "save_config").strip().lower()
+
+        if action == "delete_rule":
+            rule = db.session.get(
+                DeliveryPricingRule, request.form.get("rule_id", type=int) or 0
+            )
+            if rule is None:
+                abort(404)
+            abort_if_no_branch_access(rule.branch_id, include_unassigned=True)
+            db.session.delete(rule)
+            db.session.commit()
+            flash("Pricing rule removed.", "success")
+            return redirect(url_for("admin.delivery_pricing", branch_id=branch_id))
+
+        if action == "toggle_rule":
+            rule = db.session.get(
+                DeliveryPricingRule, request.form.get("rule_id", type=int) or 0
+            )
+            if rule is None:
+                abort(404)
+            abort_if_no_branch_access(rule.branch_id, include_unassigned=True)
+            rule.is_active = not rule.is_active
+            db.session.commit()
+            flash(
+                "Pricing rule enabled." if rule.is_active else "Pricing rule disabled.",
+                "success",
+            )
+            return redirect(url_for("admin.delivery_pricing", branch_id=branch_id))
+
+        config = pricing_service.get_config(branch_id)
+        if config is None:
+            config = DeliveryPricingConfig(branch_id=branch_id)
+            db.session.add(config)
+
+        if action in {"add_rule", "update_rule"}:
+            name = (request.form.get("name") or "").strip()
+            min_km = _delivery_decimal(request.form.get("min_distance_km"), "0")
+            max_km = _delivery_decimal(request.form.get("max_distance_km"), "0")
+            fee = _delivery_decimal(request.form.get("fee"), "0")
+            priority = request.form.get("priority", type=int) or 0
+            if not name:
+                flash("Provide a name for the pricing rule.", "danger")
+                return redirect(url_for("admin.delivery_pricing", branch_id=branch_id))
+            if max_km <= min_km:
+                flash("Maximum distance must be greater than the minimum.", "danger")
+                return redirect(url_for("admin.delivery_pricing", branch_id=branch_id))
+
+            if action == "update_rule":
+                rule = db.session.get(
+                    DeliveryPricingRule, request.form.get("rule_id", type=int) or 0
+                )
+                if rule is None:
+                    abort(404)
+                abort_if_no_branch_access(rule.branch_id, include_unassigned=True)
+            else:
+                rule = DeliveryPricingRule(branch_id=branch_id)
+                db.session.add(rule)
+            rule.name = name
+            rule.min_distance_km = min_km
+            rule.max_distance_km = max_km
+            rule.fee = fee
+            rule.priority = priority
+            if action == "update_rule" or request.form.get("is_active_control"):
+                rule.is_active = request.form.get("is_active") is not None
+            else:
+                rule.is_active = True
+            db.session.flush()
+            get_container().audit_service.log(
+                current_user,
+                "delivery_pricing_rule_changed",
+                "DeliveryPricingRule",
+                rule.id,
+                after={
+                    "name": name,
+                    "min_distance_km": float(min_km),
+                    "max_distance_km": float(max_km),
+                    "fee": float(fee),
+                },
+                branch_id=branch_id,
+                change_summary="Delivery pricing rule saved.",
+            )
+            db.session.commit()
+            flash("Pricing rule saved.", "success")
+            return redirect(url_for("admin.delivery_pricing", branch_id=branch_id))
+
+        config.base_fee = _delivery_decimal(request.form.get("base_fee"), "0")
+        config.per_km_fee = _delivery_decimal(request.form.get("per_km_fee"), "0")
+        config.free_delivery_threshold = _delivery_decimal(
+            request.form.get("free_delivery_threshold"), "0"
+        )
+        config.minimum_order_value = _delivery_decimal(
+            request.form.get("minimum_order_value"), "0"
+        )
+        config.maximum_delivery_distance_km = _delivery_decimal(
+            request.form.get("maximum_delivery_distance_km"), "0"
+        )
+        config.express_delivery_fee = _delivery_decimal(
+            request.form.get("express_delivery_fee"), "0"
+        )
+        config.peak_hour_fee = _delivery_decimal(
+            request.form.get("peak_hour_fee"), "0"
+        )
+        config.peak_hours_start = (request.form.get("peak_hours_start") or "").strip() or None
+        config.peak_hours_end = (request.form.get("peak_hours_end") or "").strip() or None
+        config.is_active = bool(request.form.get("is_active"))
+        if config.peak_hours_start and _delivery_clock(config.peak_hours_start) is None:
+            flash("Enter a valid peak start time (HH:MM).", "danger")
+            return redirect(url_for("admin.delivery_pricing", branch_id=branch_id))
+        if config.peak_hours_end and _delivery_clock(config.peak_hours_end) is None:
+            flash("Enter a valid peak end time (HH:MM).", "danger")
+            return redirect(url_for("admin.delivery_pricing", branch_id=branch_id))
+        db.session.flush()
+        get_container().audit_service.log(
+            current_user,
+            "delivery_pricing_config_changed",
+            "DeliveryPricingConfig",
+            config.id,
+            after={
+                "base_fee": float(config.base_fee or 0),
+                "per_km_fee": float(config.per_km_fee or 0),
+                "free_delivery_threshold": float(config.free_delivery_threshold or 0),
+                "minimum_order_value": float(config.minimum_order_value or 0),
+                "maximum_delivery_distance_km": float(config.maximum_delivery_distance_km or 0),
+                "express_delivery_fee": float(config.express_delivery_fee or 0),
+                "peak_hour_fee": float(config.peak_hour_fee or 0),
+                "is_active": bool(config.is_active),
+            },
+            branch_id=branch_id,
+            change_summary="Delivery pricing settings updated.",
+        )
+        db.session.commit()
+        flash("Delivery pricing saved.", "success")
+        return redirect(url_for("admin.delivery_pricing", branch_id=branch_id))
+
+    branch_id, branches = _resolve_delivery_branch_id(
+        request.args.get("branch_id", type=int)
+    )
+    config = pricing_service.get_config(branch_id) if branch_id else None
+    rules = (
+        DeliveryPricingRule.query.filter(
+            (DeliveryPricingRule.branch_id == branch_id)
+            | (DeliveryPricingRule.branch_id.is_(None))
+        )
+        .order_by(
+            DeliveryPricingRule.priority.asc(),
+            DeliveryPricingRule.min_distance_km.asc(),
+        )
+        .all()
+        if branch_id
+        else []
+    )
+    return render_template(
+        "admin/delivery_pricing.html",
+        branches=branches,
+        selected_branch_id=branch_id,
+        config=config,
+        rules=rules,
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/schedule", methods=["GET", "POST"])
+@admin_required
+@manager_required
+def delivery_schedule():
+    schedule_service = get_container().delivery_schedule_service
+    if request.method == "POST":
+        branch_id = _resolve_delivery_branch_id(
+            request.form.get("branch_id", type=int)
+        )[0]
+        if branch_id is None:
+            flash("Select a branch before configuring the delivery schedule.", "danger")
+            return redirect(url_for("admin.delivery_schedule"))
+        action = (request.form.get("action") or "").strip().lower()
+
+        if action == "add_slot":
+            name = (request.form.get("name") or "").strip()
+            start = _delivery_clock(request.form.get("start_time"))
+            end = _delivery_clock(request.form.get("end_time"))
+            max_orders = request.form.get("max_orders", type=int) or 0
+            if not name or start is None or end is None or end <= start:
+                flash("Provide a valid slot name and start/end times.", "danger")
+                return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+            label = f"{start.strftime('%H:%M')} - {end.strftime('%H:%M')}"
+            duplicate = any(
+                slot.label == label for slot in schedule_service.slots(branch_id, active_only=False)
+            )
+            if duplicate:
+                flash("A slot with the same time range already exists.", "danger")
+                return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+            slot = DeliveryTimeSlot(
+                branch_id=branch_id,
+                name=name,
+                start_time=start,
+                end_time=end,
+                max_orders=max(0, max_orders),
+                max_workload=max(0, request.form.get("max_workload", type=int) or 0),
+                is_active=True,
+                sort_order=request.form.get("sort_order", type=int) or 0,
+            )
+            db.session.add(slot)
+            db.session.flush()
+            get_container().audit_service.log(
+                current_user,
+                "delivery_slot_changed",
+                "DeliveryTimeSlot",
+                slot.id,
+                after={"name": name, "label": label, "max_orders": max_orders},
+                branch_id=branch_id,
+                change_summary="Delivery slot created.",
+            )
+            db.session.commit()
+            flash("Delivery slot added.", "success")
+            return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+
+        if action == "update_slot":
+            slot = db.session.get(
+                DeliveryTimeSlot, request.form.get("slot_id", type=int) or 0
+            )
+            if slot is None:
+                abort(404)
+            abort_if_no_branch_access(slot.branch_id, include_unassigned=True)
+            name = (request.form.get("name") or "").strip()
+            start = _delivery_clock(request.form.get("start_time"))
+            end = _delivery_clock(request.form.get("end_time"))
+            if not name or start is None or end is None or end <= start:
+                flash("Provide a valid slot name and start/end times.", "danger")
+                return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+            slot.name = name
+            slot.start_time = start
+            slot.end_time = end
+            slot.max_orders = max(0, request.form.get("max_orders", type=int) or 0)
+            slot.max_workload = max(0, request.form.get("max_workload", type=int) or 0)
+            slot.is_active = bool(request.form.get("is_active"))
+            slot.sort_order = request.form.get("sort_order", type=int) or 0
+            db.session.commit()
+            flash("Delivery slot updated.", "success")
+            return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+
+        if action == "delete_slot":
+            slot = db.session.get(
+                DeliveryTimeSlot, request.form.get("slot_id", type=int) or 0
+            )
+            if slot is None:
+                abort(404)
+            abort_if_no_branch_access(slot.branch_id, include_unassigned=True)
+            db.session.delete(slot)
+            db.session.commit()
+            flash("Delivery slot removed.", "success")
+            return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+
+        if action == "save_days":
+            for day, _label in DELIVERY_WEEKDAYS:
+                row = DeliveryDayAvailability.query.filter_by(
+                    branch_id=branch_id, day_of_week=day
+                ).first()
+                if row is None:
+                    row = DeliveryDayAvailability(branch_id=branch_id, day_of_week=day)
+                    db.session.add(row)
+                row.is_available = request.form.get(f"day_{day}") is not None
+            db.session.commit()
+            flash("Weekly availability saved.", "success")
+            return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+
+        if action == "add_holiday":
+            holiday_date = None
+            try:
+                holiday_date = datetime.strptime(
+                    (request.form.get("date") or "").strip(), "%Y-%m-%d"
+                ).date()
+            except ValueError:
+                holiday_date = None
+            if holiday_date is None:
+                flash("Choose a valid holiday date.", "danger")
+                return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+            existing = DeliveryHoliday.query.filter_by(
+                branch_id=branch_id, date=holiday_date
+            ).first()
+            if existing is not None:
+                existing.label = (request.form.get("label") or "").strip() or existing.label
+                existing.is_closed = True
+            else:
+                db.session.add(
+                    DeliveryHoliday(
+                        branch_id=branch_id,
+                        date=holiday_date,
+                        label=(request.form.get("label") or "").strip() or None,
+                        is_closed=True,
+                    )
+                )
+            db.session.commit()
+            flash("Closed date saved.", "success")
+            return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+
+        if action == "delete_holiday":
+            holiday = db.session.get(
+                DeliveryHoliday, request.form.get("holiday_id", type=int) or 0
+            )
+            if holiday is None:
+                abort(404)
+            abort_if_no_branch_access(holiday.branch_id, include_unassigned=True)
+            db.session.delete(holiday)
+            db.session.commit()
+            flash("Closed date removed.", "success")
+            return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+
+        flash("Unknown schedule action.", "danger")
+        return redirect(url_for("admin.delivery_schedule", branch_id=branch_id))
+
+    branch_id, branches = _resolve_delivery_branch_id(
+        request.args.get("branch_id", type=int)
+    )
+    slots = schedule_service.slots(branch_id, active_only=False) if branch_id else []
+    day_rows = (
+        DeliveryDayAvailability.query.filter_by(branch_id=branch_id).all()
+        if branch_id
+        else []
+    )
+    day_map = {row.day_of_week: row.is_available for row in day_rows}
+    holidays = (
+        DeliveryHoliday.query.filter_by(branch_id=branch_id)
+        .order_by(DeliveryHoliday.date.asc())
+        .all()
+        if branch_id
+        else []
+    )
+    today = utcnow().date()
+    slot_capacity = []
+    for slot in slots:
+        slot_capacity.append(
+            {
+                "slot": slot,
+                "booked": schedule_service.booked_count(branch_id, slot.label, today),
+                "workload": schedule_service.booked_workload(branch_id, slot.label, today),
+                "status": schedule_service.slot_status(branch_id, slot, today),
+            }
+        )
+    available_count = sum(1 for item in slot_capacity if item["status"] == "open")
+    return render_template(
+        "admin/delivery_schedule.html",
+        branches=branches,
+        selected_branch_id=branch_id,
+        slots=slots,
+        day_map=day_map,
+        weekdays=DELIVERY_WEEKDAYS,
+        holidays=holidays,
+        slot_capacity=slot_capacity,
+        available_count=available_count,
+        today=today,
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Delivery issues
+# ---------------------------------------------------------------------------
+
+DELIVERY_HISTORY_COMPLETED_STATUSES = (
+    "DELIVERED",
+    "DELIVERY_ATTEMPTED",
+    "REFUNDED",
+    "CANCELLED",
+    "COMPLETED",
+)
+
+DELIVERY_HISTORY_PERIODS = (
+    ("today", "Today"),
+    ("yesterday", "Yesterday"),
+    ("week", "This Week"),
+    ("month", "This Month"),
+    ("custom", "Custom Date"),
+    ("all", "All time"),
+)
+
+DELIVERY_HISTORY_STATUS_CHOICES = (
+    ("", "Completed deliveries"),
+    ("ALL", "All statuses"),
+    *[
+        (status, ORDER_STATUS_LABELS.get(status, status.replace("_", " ").title()))
+        for status in tuple(
+            dict.fromkeys(
+                DELIVERY_LIST_STATUSES
+                + ("READY_FOR_DISPATCH", "DELIVERY_ATTEMPTED", "BAKING", "DECORATING")
+            )
+        )
+    ],
+)
+
+DELIVERY_TIMELINE_STAGES = (
+    ("PLACED", "Order Created", ("PLACED",)),
+    ("PREPARING", "Preparing", ("CONFIRMED", "BAKING", "DECORATING", "PREPARING")),
+    (
+        "READY_FOR_PICKUP",
+        "Ready for Pickup",
+        ("PACKED", "READY_FOR_PICKUP", "READY_FOR_DISPATCH"),
+    ),
+    ("PICKED_UP", "Picked Up", ("PICKED_UP",)),
+    ("OUT_FOR_DELIVERY", "Out for Delivery", ("OUT_FOR_DELIVERY",)),
+    ("DELIVERED", "Delivered", ("DELIVERED",)),
+)
+
+
+def _parse_date_arg(raw):
+    try:
+        return datetime.strptime((raw or "").strip(), "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _delivery_history_period_bounds(period, start_date=None, end_date=None):
+    today = utcnow().date()
+    if period == "today":
+        return datetime.combine(today, time.min), datetime.combine(today, time.max)
+    if period == "yesterday":
+        day = today - timedelta(days=1)
+        return datetime.combine(day, time.min), datetime.combine(day, time.max)
+    if period == "week":
+        monday = today - timedelta(days=today.weekday())
+        return datetime.combine(monday, time.min), datetime.combine(today, time.max)
+    if period == "month":
+        first = today.replace(day=1)
+        return datetime.combine(first, time.min), datetime.combine(today, time.max)
+    if period == "custom" and start_date and end_date:
+        if end_date < start_date:
+            start_date, end_date = end_date, start_date
+        return datetime.combine(start_date, time.min), datetime.combine(end_date, time.max)
+    return None, None
+
+
+def _delivery_history_filter_args(args):
+    period = (args.get("period") or "").strip().lower()
+    if period not in {value for value, _label in DELIVERY_HISTORY_PERIODS}:
+        period = "all"
+    status = (args.get("status") or "").strip().upper()
+    if status not in {value for value, _label in DELIVERY_HISTORY_STATUS_CHOICES}:
+        status = ""
+    return {
+        "period": period,
+        "start_date": _parse_date_arg(args.get("start_date")),
+        "end_date": _parse_date_arg(args.get("end_date")),
+        "status": status,
+        "agent_id": args.get("agent_id", type=int),
+        "zone_id": args.get("zone_id", type=int),
+        "branch_id": args.get("branch_id", type=int),
+    }
+
+
+def _delivery_history_query(filters):
+    query = scoped_order_query().filter(Order.fulfillment_type == "DELIVERY")
+    start_dt, end_dt = _delivery_history_period_bounds(
+        filters["period"], filters["start_date"], filters["end_date"]
+    )
+    if start_dt and end_dt:
+        query = query.filter(Order.placed_at >= start_dt, Order.placed_at <= end_dt)
+
+    status = filters["status"]
+    if status == "ALL":
+        pass
+    elif status:
+        query = query.filter(Order.status == status)
+    else:
+        query = query.filter(Order.status.in_(DELIVERY_HISTORY_COMPLETED_STATUSES))
+
+    if filters["branch_id"]:
+        query = query.filter(Order.branch_id == filters["branch_id"])
+
+    if filters["zone_id"]:
+        band = db.session.get(DeliveryDistanceBand, filters["zone_id"])
+        if band is None:
+            abort(404)
+        abort_if_no_branch_access(band.branch_id, include_unassigned=True)
+        query = query.filter(
+            Order.serviceability_distance_km.isnot(None),
+            Order.serviceability_distance_km >= band.min_distance_km,
+            Order.serviceability_distance_km <= band.max_distance_km,
+        )
+
+    if filters["agent_id"]:
+        agent = (
+            scoped_agent_query(DeliveryAgent.query)
+            .filter(DeliveryAgent.id == filters["agent_id"])
+            .first()
+        )
+        if agent is None:
+            abort(404)
+        query = query.join(Delivery, Delivery.order_id == Order.id).filter(
+            Delivery.agent_id == agent.id
+        )
+
+    return query.order_by(Order.placed_at.desc())
+
+
+def _delivery_status_times(order_ids):
+    if not order_ids:
+        return {}
+    rows = (
+        OrderStatusHistory.query.filter(OrderStatusHistory.order_id.in_(order_ids))
+        .order_by(OrderStatusHistory.created_at.asc())
+        .all()
+    )
+    mapping: dict = {}
+    for row in rows:
+        mapping.setdefault(row.order_id, {}).setdefault(row.new_status, row.created_at)
+    return mapping
+
+
+def _delivery_picked_up_time(order, delivery, times):
+    if "PICKED_UP" in times:
+        return times["PICKED_UP"]
+    if delivery is not None and delivery.assigned_time:
+        return delivery.assigned_time
+    if "OUT_FOR_DELIVERY" in times:
+        return times["OUT_FOR_DELIVERY"]
+    return None
+
+
+def _delivery_delivered_time(order, delivery, times):
+    if delivery is not None and delivery.delivered_time:
+        return delivery.delivered_time
+    if "DELIVERED" in times:
+        return times["DELIVERED"]
+    if (order.status or "").upper() == "DELIVERED":
+        return order.updated_at
+    return None
+
+
+def _delivery_distance_km(order):
+    distance = order.serviceability_distance_km
+    if distance is not None:
+        return Decimal(str(distance)).quantize(Decimal("0.01"))
+    if order.delivery_latitude is None or order.delivery_longitude is None:
+        return None
+    config = current_app.config
+    latitude = parse_coordinate(config.get("STORE_LATITUDE"), -90, 90)
+    longitude = parse_coordinate(config.get("STORE_LONGITUDE"), -180, 180)
+    if latitude is None or longitude is None:
+        return None
+    return Decimal(
+        str(
+            DeliveryZoneService._haversine_km(
+                latitude, longitude, order.delivery_latitude, order.delivery_longitude
+            )
+        )
+    ).quantize(Decimal("0.01"))
+
+
+def _delivery_zone_label(distance_km, bands, branch_id=None):
+    if distance_km is None:
+        return ""
+    distance = Decimal(str(distance_km))
+    candidates = [
+        band
+        for band in bands
+        if band.branch_id is None or branch_id is None or band.branch_id == branch_id
+    ]
+    candidates.sort(key=lambda band: band.branch_id is None)
+    for band in candidates:
+        lower = Decimal(str(band.min_distance_km or 0))
+        upper = Decimal(str(band.max_distance_km or 0))
+        if lower <= distance <= upper:
+            return f"{lower:g}-{upper:g} KM"
+    return ""
+
+
+def _delivery_history_rows(orders):
+    times = _delivery_status_times([order.id for order in orders])
+    zone_bands = (
+        scope_query_to_admin_branch(
+            DeliveryDistanceBand.query,
+            DeliveryDistanceBand.branch_id,
+            include_unassigned=True,
+        ).all()
+    )
+    rows = []
+    for order in orders:
+        delivery = order.delivery
+        order_times = times.get(order.id, {})
+        picked_up = _delivery_picked_up_time(order, delivery, order_times)
+        delivered = _delivery_delivered_time(order, delivery, order_times)
+        duration_minutes = None
+        if picked_up and delivered and delivered >= picked_up:
+            duration_minutes = int(
+                round((delivered - picked_up).total_seconds() / 60)
+            )
+        reference = delivered or picked_up or order.placed_at
+        distance = _delivery_distance_km(order)
+        rows.append(
+            {
+                "order": order,
+                "agent": delivery.agent if delivery else None,
+                "customer": order.customer.name if order.customer else "Guest",
+                "distance_km": distance,
+                "zone_label": _delivery_zone_label(
+                    distance, zone_bands, order.branch_id
+                ),
+                "fee": Decimal(str(order.delivery_charge or 0)),
+                "picked_up": picked_up,
+                "delivered": delivered,
+                "duration_minutes": duration_minutes,
+                "date": reference.date() if reference else None,
+                "has_delivery": delivery is not None,
+            }
+        )
+    return rows
+
+
+def _delivery_timeline(order):
+    if order is None:
+        return {"stages": [], "events": []}
+    history = (
+        OrderStatusHistory.query.filter_by(order_id=order.id)
+        .order_by(OrderStatusHistory.created_at.asc())
+        .all()
+    )
+    times: dict = {}
+    for entry in history:
+        times.setdefault(entry.new_status, entry.created_at)
+
+    known_statuses = {
+        status
+        for _key, _label, aliases in DELIVERY_TIMELINE_STAGES
+        for status in aliases
+    }
+    delivery = order.delivery
+    stages = []
+    timestamps = []
+    for key, label, aliases in DELIVERY_TIMELINE_STAGES:
+        timestamp = min(
+            (times[status] for status in aliases if times.get(status)), default=None
+        )
+        if key == "PLACED" and timestamp is None:
+            timestamp = order.placed_at
+        if key == "PICKED_UP" and timestamp is None and delivery is not None:
+            timestamp = delivery.assigned_time
+        if key == "DELIVERED" and timestamp is None and delivery is not None:
+            timestamp = delivery.delivered_time
+        timestamps.append(timestamp)
+        stages.append({"key": key, "label": label, "timestamp": timestamp})
+
+    delivered = (order.status or "").upper() == "DELIVERED"
+    latest = max((value for value in timestamps if value), default=None)
+    for stage in stages:
+        timestamp = stage["timestamp"]
+        if timestamp is None:
+            stage["state"] = "pending"
+        elif delivered or timestamp < latest:
+            stage["state"] = "done"
+        else:
+            stage["state"] = "current"
+
+    events = [
+        {
+            "status": entry.new_status,
+            "label": order_status_label(entry.new_status),
+            "timestamp": entry.created_at,
+            "note": entry.internal_note or entry.customer_note,
+            "source": entry.update_source,
+        }
+        for entry in history
+        if entry.new_status not in known_statuses
+    ]
+    return {"stages": stages, "events": events}
+
+
+def _delivery_issue_filter_args(args):
+    status = (args.get("status") or "").strip().lower()
+    if status not in {value for value, _label in DELIVERY_ISSUE_STATUSES}:
+        status = ""
+    issue_type = (args.get("type") or "").strip().upper()
+    if issue_type not in {value for value, _label in DELIVERY_ISSUE_TYPES}:
+        issue_type = ""
+    return {
+        "status": status,
+        "issue_type": issue_type,
+        "branch_id": args.get("branch_id", type=int),
+    }
+
+
+def _delivery_issue_query(filters):
+    query = scope_query_to_admin_branch(
+        DeliveryIssue.query, DeliveryIssue.branch_id, include_unassigned=True
+    )
+    if filters["status"]:
+        query = query.filter(DeliveryIssue.status == filters["status"])
+    if filters["issue_type"]:
+        query = query.filter(DeliveryIssue.issue_type == filters["issue_type"])
+    if filters["branch_id"]:
+        query = query.filter(DeliveryIssue.branch_id == filters["branch_id"])
+    return query.order_by(DeliveryIssue.created_at.desc())
+
+
+def _delivery_issue_actions(issue):
+    return (
+        AuditLog.query.filter(
+            AuditLog.entity_type == "DeliveryIssue",
+            AuditLog.entity_id == str(issue.id),
+        )
+        .order_by(AuditLog.created_at.desc())
+        .limit(50)
+        .all()
+    )
+
+
+@admin_bp.route("/delivery/issues", methods=["GET", "POST"])
+@admin_required
+@manager_required
+def delivery_issues():
+    if request.method == "POST":
+        action = (request.form.get("action") or "").strip().lower()
+        if action == "create":
+            order_number = (request.form.get("order_number") or "").strip()
+            issue_type = (request.form.get("issue_type") or "").strip().upper()
+            description = (request.form.get("description") or "").strip()
+            order = None
+            if order_number:
+                order = (
+                    scoped_order_query()
+                    .filter(Order.order_number == order_number)
+                    .first()
+                )
+                if order is None and order_number.isdigit():
+                    order = scoped_order_query().filter(
+                        Order.id == int(order_number)
+                    ).first()
+            if order is None:
+                flash("Select an order inside your data scope to report an issue.", "danger")
+                return redirect(url_for("admin.delivery_issues"))
+            if issue_type not in {value for value, _label in DELIVERY_ISSUE_TYPES}:
+                issue_type = "OTHER"
+            delivery = order.delivery
+            issue = DeliveryIssue(
+                order_id=order.id,
+                branch_id=order.branch_id,
+                agent_id=delivery.agent_id if delivery else None,
+                issue_type=issue_type,
+                status="open",
+                description=description or None,
+                reported_by_id=current_user.id,
+            )
+            db.session.add(issue)
+            db.session.flush()
+            get_container().audit_service.log(
+                current_user,
+                "delivery_issue_reported",
+                "DeliveryIssue",
+                issue.id,
+                after={"issue_type": issue_type, "order_number": order.order_number},
+                branch_id=order.branch_id,
+                change_summary=f"Delivery issue reported for order #{order.order_number}.",
+            )
+            db.session.commit()
+            flash("Delivery issue reported.", "success")
+            return redirect(url_for("admin.delivery_issue_detail", issue_id=issue.id))
+
+        flash("Unknown issue action.", "danger")
+        return redirect(url_for("admin.delivery_issues"))
+
+    filters = _delivery_issue_filter_args(request.args)
+    issues = _delivery_issue_query(filters).limit(300).all()
+    status_counts = {}
+    for value, _label in DELIVERY_ISSUE_STATUSES:
+        status_counts[value] = _delivery_issue_query({**filters, "status": value}).count()
+    return render_template(
+        "admin/delivery_issues.html",
+        issues=issues,
+        filters=filters,
+        status_counts=status_counts,
+        status_choices=DELIVERY_ISSUE_STATUSES,
+        type_choices=DELIVERY_ISSUE_TYPES,
+        branches=_delivery_branch_choices(),
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/issues/export")
+@admin_required
+@manager_required
+def delivery_issues_export():
+    import io
+
+    filters = _delivery_issue_filter_args(request.args)
+    issues = _delivery_issue_query(filters).limit(5000).all()
+    headers = [
+        "Issue #",
+        "Order #",
+        "Customer",
+        "Delivery Person",
+        "Issue Type",
+        "Status",
+        "Created At",
+        "Resolved At",
+        "Resolved By",
+        "Description",
+        "Resolution",
+    ]
+    rows = [
+        [
+            issue.id,
+            issue.order.order_number if issue.order else "",
+            issue.order.customer.name if issue.order and issue.order.customer else "",
+            issue.agent.name if issue.agent else "",
+            issue.type_label,
+            issue.status_label,
+            issue.created_at.strftime("%Y-%m-%d %H:%M") if issue.created_at else "",
+            issue.resolved_at.strftime("%Y-%m-%d %H:%M") if issue.resolved_at else "",
+            issue.resolved_by.name if issue.resolved_by else "",
+            issue.description or "",
+            issue.resolution or "",
+        ]
+        for issue in issues
+    ]
+    content = get_container().finance_export_service.rows_csv(headers, rows)
+    return send_file(
+        io.BytesIO(content),
+        mimetype="text/csv",
+        as_attachment=True,
+        download_name=f"delivery_issues_{utcnow().strftime('%Y%m%d%H%M%S')}.csv",
+    )
+
+
+@admin_bp.route("/delivery/issues/<int:issue_id>", methods=["GET"])
+@admin_required
+@manager_required
+def delivery_issue_detail(issue_id):
+    issue = db.get_or_404(DeliveryIssue, issue_id)
+    abort_if_no_branch_access(issue.branch_id, include_unassigned=True)
+    order = issue.order
+    row = _delivery_history_rows([order])[0] if order else None
+    return render_template(
+        "admin/delivery_issue_detail.html",
+        issue=issue,
+        order=order,
+        order_row=row,
+        timeline=_delivery_timeline(order),
+        actions=_delivery_issue_actions(issue),
+        status_choices=DELIVERY_ISSUE_STATUSES,
+        type_choices=DELIVERY_ISSUE_TYPES,
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/issues/<int:issue_id>/update", methods=["POST"])
+@admin_required
+@manager_required
+def delivery_issue_update(issue_id):
+    issue = db.get_or_404(DeliveryIssue, issue_id)
+    abort_if_no_branch_access(issue.branch_id, include_unassigned=True)
+
+    status = (request.form.get("status") or issue.status).strip().lower()
+    if status not in {value for value, _label in DELIVERY_ISSUE_STATUSES}:
+        flash("Choose a valid issue status.", "danger")
+        return redirect(url_for("admin.delivery_issue_detail", issue_id=issue.id))
+
+    issue_type = (request.form.get("issue_type") or "").strip().upper()
+    if issue_type and issue_type in {value for value, _label in DELIVERY_ISSUE_TYPES}:
+        issue.issue_type = issue_type
+    issue.resolution = (request.form.get("resolution") or "").strip() or issue.resolution
+    issue.notes = (request.form.get("notes") or "").strip() or issue.notes
+
+    previous_status = issue.status
+    issue.status = status
+    if status in DELIVERY_ISSUE_RESOLVED_STATUSES:
+        if previous_status not in DELIVERY_ISSUE_RESOLVED_STATUSES:
+            issue.resolved_at = utcnow()
+            issue.resolved_by_id = current_user.id
+        if not issue.resolution:
+            issue.resolution = issue.notes or issue.description or "Resolved by admin."
+    else:
+        issue.resolved_at = None
+        issue.resolved_by_id = None
+
+    get_container().audit_service.log(
+        current_user,
+        "delivery_issue_updated",
+        "DeliveryIssue",
+        issue.id,
+        before={"status": previous_status},
+        after={"status": issue.status, "resolution": issue.resolution},
+        branch_id=issue.branch_id,
+        change_summary=f"Delivery issue moved from {previous_status} to {issue.status}.",
+    )
+    db.session.commit()
+    flash("Delivery issue updated.", "success")
+    return redirect(url_for("admin.delivery_issue_detail", issue_id=issue.id))
+
+
+@admin_bp.route("/delivery/history")
+@admin_required
+@manager_required
+def delivery_history():
+    filters = _delivery_history_filter_args(request.args)
+    orders = _delivery_history_query(filters).limit(500).all()
+    return render_template(
+        "admin/delivery_history.html",
+        rows=_delivery_history_rows(orders),
+        filters=filters,
+        periods=DELIVERY_HISTORY_PERIODS,
+        status_choices=DELIVERY_HISTORY_STATUS_CHOICES,
+        branches=_delivery_branch_choices(),
+        zones=(
+            scope_query_to_admin_branch(
+                DeliveryDistanceBand.query,
+                DeliveryDistanceBand.branch_id,
+                include_unassigned=True,
+            )
+            .order_by(DeliveryDistanceBand.min_distance_km.asc())
+            .all()
+        ),
+        agents=scoped_agent_query(DeliveryAgent.query)
+        .order_by(DeliveryAgent.name.asc())
+        .all(),
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/history/export")
+@admin_required
+@manager_required
+def delivery_history_export():
+    import io
+
+    filters = _delivery_history_filter_args(request.args)
+    orders = _delivery_history_query(filters).limit(5000).all()
+    entries = _delivery_history_rows(orders)
+    headers = [
+        "Order #",
+        "Customer",
+        "Delivery Person",
+        "Distance (km)",
+        "Delivery Fee",
+        "Status",
+        "Picked Up",
+        "Delivered",
+        "Delivery Duration (min)",
+        "Date",
+        "Branch",
+        "Zone",
+    ]
+    rows = [
+        [
+            row["order"].order_number,
+            row["customer"],
+            row["agent"].name if row["agent"] else "",
+            str(row["distance_km"]) if row["distance_km"] is not None else "",
+            f"{row['fee']:.2f}",
+            row["order"].status,
+            row["picked_up"].strftime("%Y-%m-%d %H:%M") if row["picked_up"] else "",
+            row["delivered"].strftime("%Y-%m-%d %H:%M") if row["delivered"] else "",
+            row["duration_minutes"] if row["duration_minutes"] is not None else "",
+            row["date"].strftime("%Y-%m-%d") if row["date"] else "",
+            row["order"].branch.name if row["order"].branch else "",
+            row["zone_label"],
+        ]
+        for row in entries
+    ]
+    content = get_container().finance_export_service.rows_csv(headers, rows)
+    return send_file(
+        io.BytesIO(content),
+        mimetype="text/csv",
+        as_attachment=True,
+        download_name=f"delivery_history_{utcnow().strftime('%Y%m%d%H%M%S')}.csv",
+    )
+
+
+@admin_bp.route("/delivery/history/<int:order_id>")
+@admin_required
+@manager_required
+def delivery_history_detail(order_id):
+    order = scoped_order_or_404(order_id)
+    row = _delivery_history_rows([order])[0]
+    issues = (
+        DeliveryIssue.query.filter_by(order_id=order.id)
+        .order_by(DeliveryIssue.created_at.desc())
+        .all()
+    )
+    return render_template(
+        "admin/delivery_history_detail.html",
+        order=order,
+        row=row,
+        issues=issues,
+        timeline=_delivery_timeline(order),
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+DELIVERY_REPORT_PERIODS = (
+    ("7d", "7 Days"),
+    ("30d", "30 Days"),
+    ("month", "This Month"),
+    ("year", "This Year"),
+    ("custom", "Custom Date"),
+)
+
+DELIVERY_REPORT_SUCCESS_STATUSES = ("DELIVERED",)
+DELIVERY_REPORT_FAILED_STATUSES = ("CANCELLED", "REFUNDED", "DELIVERY_ATTEMPTED")
+
+DELIVERY_REPORT_PEAK_BUCKETS = (
+    (0, 3, "00:00–03:00"),
+    (3, 6, "03:00–06:00"),
+    (6, 9, "06:00–09:00"),
+    (9, 12, "09:00–12:00"),
+    (12, 15, "12:00–15:00"),
+    (15, 18, "15:00–18:00"),
+    (18, 21, "18:00–21:00"),
+    (21, 24, "21:00–24:00"),
+)
+
+DELIVERY_REPORT_ZONE_OTHER = "Outside defined zones"
+
+
+def _delivery_report_filter_args(args):
+    period = (args.get("period") or "").strip().lower()
+    if period not in {value for value, _label in DELIVERY_REPORT_PERIODS}:
+        period = "30d"
+    start_date = _parse_date_arg(args.get("start_date"))
+    end_date = _parse_date_arg(args.get("end_date"))
+    if period == "custom" and not (start_date and end_date):
+        period = "30d"
+    return {
+        "period": period,
+        "start_date": start_date,
+        "end_date": end_date,
+        "branch_id": args.get("branch_id", type=int),
+    }
+
+
+def _delivery_report_bounds(period, start_date=None, end_date=None):
+    today = utcnow().date()
+    if period == "7d":
+        return (
+            datetime.combine(today - timedelta(days=6), time.min),
+            datetime.combine(today, time.max),
+        )
+    if period == "30d":
+        return (
+            datetime.combine(today - timedelta(days=29), time.min),
+            datetime.combine(today, time.max),
+        )
+    if period == "month":
+        return (
+            datetime.combine(today.replace(day=1), time.min),
+            datetime.combine(today, time.max),
+        )
+    if period == "year":
+        return (
+            datetime.combine(today.replace(month=1, day=1), time.min),
+            datetime.combine(today, time.max),
+        )
+    if period == "custom" and start_date and end_date:
+        if end_date < start_date:
+            start_date, end_date = end_date, start_date
+        return (
+            datetime.combine(start_date, time.min),
+            datetime.combine(end_date, time.max),
+        )
+    return None, None
+
+
+def _delivery_report_range_label(start_dt, end_dt):
+    if start_dt and end_dt:
+        return (
+            f"{start_dt.date().strftime('%d %b %Y')} – "
+            f"{end_dt.date().strftime('%d %b %Y')}"
+        )
+    return "All time"
+
+
+def _delivery_report_buckets(period, start_dt, end_dt):
+    """Return (granularity, buckets) where buckets are (label, start, end)."""
+    if start_dt is None or end_dt is None:
+        return "day", []
+    span_days = (end_dt.date() - start_dt.date()).days + 1
+    monthly = period == "year" or span_days > 62
+    buckets = []
+    if monthly:
+        cursor = start_dt.date().replace(day=1)
+        last = end_dt.date()
+        while cursor <= last:
+            if cursor.month == 12:
+                nxt = cursor.replace(year=cursor.year + 1, month=1, day=1)
+            else:
+                nxt = cursor.replace(month=cursor.month + 1, day=1)
+            buckets.append(
+                (
+                    cursor.strftime("%b %Y"),
+                    datetime.combine(cursor, time.min),
+                    datetime.combine(nxt - timedelta(days=1), time.max),
+                )
+            )
+            cursor = nxt
+        return "month", buckets
+
+    cursor = start_dt.date()
+    last = end_dt.date()
+    while cursor <= last:
+        buckets.append(
+            (
+                cursor.strftime("%d %b"),
+                datetime.combine(cursor, time.min),
+                datetime.combine(cursor, time.max),
+            )
+        )
+        cursor += timedelta(days=1)
+    return "day", buckets
+
+
+def _delivery_report_query(filters):
+    query = scoped_order_query().filter(Order.fulfillment_type == "DELIVERY")
+    start_dt, end_dt = _delivery_report_bounds(
+        filters["period"], filters["start_date"], filters["end_date"]
+    )
+    if start_dt and end_dt:
+        query = query.filter(Order.placed_at >= start_dt, Order.placed_at <= end_dt)
+    if filters["branch_id"]:
+        query = query.filter(Order.branch_id == filters["branch_id"])
+    return query.order_by(Order.placed_at.asc()), start_dt, end_dt
+
+
+def _delivery_report_payload(rows, period, start_dt, end_dt):
+    def _avg(values):
+        return round(sum(values) / len(values), 1) if values else None
+
+    def _status(row):
+        return (row["order"].status or "").upper()
+
+    successful = [row for row in rows if _status(row) in DELIVERY_REPORT_SUCCESS_STATUSES]
+    failed = [row for row in rows if _status(row) in DELIVERY_REPORT_FAILED_STATUSES]
+    durations = [row["duration_minutes"] for row in rows if row["duration_minutes"] is not None]
+    distances = [float(row["distance_km"]) for row in rows if row["distance_km"] is not None]
+
+    delivery_revenue = sum(
+        (Decimal(str(row["order"].total or 0)) for row in successful), Decimal("0")
+    )
+    fees_collected = sum((row["fee"] or Decimal("0") for row in successful), Decimal("0"))
+    free_deliveries = sum(
+        1 for row in successful if (row["fee"] or Decimal("0")) <= 0
+    )
+
+    timed = [row for row in rows if row["duration_minutes"] is not None]
+    fastest = min(timed, key=lambda row: row["duration_minutes"]) if timed else None
+    longest = max(timed, key=lambda row: row["duration_minutes"]) if timed else None
+
+    def _performance_entry(row):
+        if row is None:
+            return None
+        return {
+            "order_id": row["order"].id,
+            "order_number": row["order"].order_number,
+            "minutes": row["duration_minutes"],
+        }
+
+    granularity, buckets = _delivery_report_buckets(period, start_dt, end_dt)
+    trend_labels = [label for label, _start, _end in buckets]
+    trend_success = [0] * len(buckets)
+    trend_failed = [0] * len(buckets)
+    rev_labels = [label for label, _start, _end in buckets]
+    rev_fees = [0.0] * len(buckets)
+    rev_free = [0] * len(buckets)
+    rev_total = [0.0] * len(buckets)
+
+    if granularity == "day":
+        bucket_index = {start.date(): index for index, (_l, start, _e) in enumerate(buckets)}
+    else:
+        bucket_index = {
+            (start.year, start.month): index
+            for index, (_l, start, _e) in enumerate(buckets)
+        }
+
+    for row in rows:
+        placed_at = row["order"].placed_at
+        if placed_at is None:
+            continue
+        key = placed_at.date() if granularity == "day" else (placed_at.year, placed_at.month)
+        index = bucket_index.get(key)
+        if index is None:
+            continue
+        status = _status(row)
+        if status in DELIVERY_REPORT_SUCCESS_STATUSES:
+            trend_success[index] += 1
+            rev_fees[index] += float(row["fee"] or 0)
+            rev_total[index] += float(row["order"].total or 0)
+            if (row["fee"] or Decimal("0")) <= 0:
+                rev_free[index] += 1
+        elif status in DELIVERY_REPORT_FAILED_STATUSES:
+            trend_failed[index] += 1
+
+    peak_labels = []
+    peak_counts = []
+    for start_hour, end_hour, label in DELIVERY_REPORT_PEAK_BUCKETS:
+        count = sum(
+            1
+            for row in rows
+            if row["order"].placed_at
+            and start_hour <= row["order"].placed_at.hour < end_hour
+        )
+        peak_labels.append(label)
+        peak_counts.append(count)
+    busiest_index = (
+        max(range(len(peak_counts)), key=lambda idx: peak_counts[idx])
+        if peak_counts and any(peak_counts)
+        else None
+    )
+
+    personnel = {}
+    for row in rows:
+        agent = row["agent"]
+        key = agent.id if agent else None
+        entry = personnel.setdefault(
+            key,
+            {
+                "name": agent.name if agent else "Unassigned",
+                "deliveries": 0,
+                "successful": 0,
+                "failed": 0,
+                "durations": [],
+                "distances": [],
+                "revenue": Decimal("0"),
+            },
+        )
+        entry["deliveries"] += 1
+        status = _status(row)
+        if status in DELIVERY_REPORT_SUCCESS_STATUSES:
+            entry["successful"] += 1
+            entry["revenue"] += Decimal(str(row["order"].total or 0))
+        elif status in DELIVERY_REPORT_FAILED_STATUSES:
+            entry["failed"] += 1
+        if row["duration_minutes"] is not None:
+            entry["durations"].append(row["duration_minutes"])
+        if row["distance_km"] is not None:
+            entry["distances"].append(float(row["distance_km"]))
+
+    personnel_rows = [
+        {
+            "name": entry["name"],
+            "deliveries": entry["deliveries"],
+            "successful": entry["successful"],
+            "failed": entry["failed"],
+            "avg_time_minutes": _avg(entry["durations"]),
+            "avg_distance_km": _avg(entry["distances"]),
+            "revenue": float(entry["revenue"]),
+        }
+        for entry in personnel.values()
+    ]
+    personnel_rows.sort(key=lambda item: (-item["deliveries"], item["name"].lower()))
+
+    zones = {}
+    for row in rows:
+        label = row["zone_label"] or DELIVERY_REPORT_ZONE_OTHER
+        entry = zones.setdefault(
+            label,
+            {
+                "orders": 0,
+                "revenue": Decimal("0"),
+                "distances": [],
+                "durations": [],
+            },
+        )
+        entry["orders"] += 1
+        if _status(row) in DELIVERY_REPORT_SUCCESS_STATUSES:
+            entry["revenue"] += Decimal(str(row["order"].total or 0))
+        if row["distance_km"] is not None:
+            entry["distances"].append(float(row["distance_km"]))
+        if row["duration_minutes"] is not None:
+            entry["durations"].append(row["duration_minutes"])
+
+    zone_rows = [
+        {
+            "label": label,
+            "orders": entry["orders"],
+            "revenue": float(entry["revenue"]),
+            "avg_distance_km": _avg(entry["distances"]),
+            "avg_time_minutes": _avg(entry["durations"]),
+        }
+        for label, entry in zones.items()
+    ]
+    zone_rows.sort(key=lambda item: (-item["orders"], item["label"].lower()))
+
+    return {
+        "granularity": granularity,
+        "totals": {
+            "total_deliveries": len(rows),
+            "successful": len(successful),
+            "failed": len(failed),
+            "avg_time_minutes": _avg(durations),
+            "avg_distance_km": _avg(distances),
+            "delivery_revenue": float(delivery_revenue),
+            "fees_collected": float(fees_collected),
+            "free_deliveries": free_deliveries,
+        },
+        "trend": {
+            "labels": trend_labels,
+            "successful": trend_success,
+            "failed": trend_failed,
+        },
+        "revenue": {
+            "labels": rev_labels,
+            "fees": rev_fees,
+            "free": rev_free,
+            "total": rev_total,
+        },
+        "performance": {
+            "avg_time_minutes": _avg(durations),
+            "avg_distance_km": _avg(distances),
+            "fastest": _performance_entry(fastest),
+            "longest": _performance_entry(longest),
+        },
+        "peak": {
+            "labels": peak_labels,
+            "counts": peak_counts,
+            "busiest_label": peak_labels[busiest_index] if busiest_index is not None else None,
+            "busiest_count": peak_counts[busiest_index] if busiest_index is not None else 0,
+        },
+        "personnel": personnel_rows,
+        "zones": zone_rows,
+    }
+
+
+@admin_bp.route("/delivery/reports")
+@admin_required
+@manager_required
+def delivery_reports():
+    filters = _delivery_report_filter_args(request.args)
+    query, start_dt, end_dt = _delivery_report_query(filters)
+    orders = query.limit(20000).all()
+    rows = _delivery_history_rows(orders)
+    report = _delivery_report_payload(rows, filters["period"], start_dt, end_dt)
+    report["range_label"] = _delivery_report_range_label(start_dt, end_dt)
+    report["period"] = filters["period"]
+
+    totals = report["totals"]
+    kpi_cards = [
+        {"key": "total", "label": "Total Deliveries", "value": f"{totals['total_deliveries']:,}"},
+        {"key": "successful", "label": "Successful Deliveries", "value": f"{totals['successful']:,}"},
+        {"key": "failed", "label": "Failed Deliveries", "value": f"{totals['failed']:,}"},
+        {
+            "key": "avg_time",
+            "label": "Average Delivery Time",
+            "value": (
+                f"{totals['avg_time_minutes']:.1f} min"
+                if totals["avg_time_minutes"] is not None
+                else "—"
+            ),
+        },
+        {
+            "key": "avg_distance",
+            "label": "Average Distance",
+            "value": (
+                f"{totals['avg_distance_km']:.1f} km"
+                if totals["avg_distance_km"] is not None
+                else "—"
+            ),
+        },
+        {"key": "revenue", "label": "Delivery Revenue", "value": f"₹{totals['delivery_revenue']:,.0f}"},
+        {"key": "fees", "label": "Delivery Fees Collected", "value": f"₹{totals['fees_collected']:,.0f}"},
+        {"key": "free", "label": "Free Deliveries", "value": f"{totals['free_deliveries']:,}"},
+    ]
+
+    return render_template(
+        "admin/delivery_reports.html",
+        filters=filters,
+        periods=DELIVERY_REPORT_PERIODS,
+        branches=_delivery_branch_choices(),
+        branch_scope_label=admin_data_scope_label(),
+        range_label=report["range_label"],
+        report=report,
+        kpi_cards=kpi_cards,
+    )
+
+
+DELIVERY_ZONE_COLORS = (
+    "#C8873A",
+    "#7C9A6D",
+    "#B4705E",
+    "#8D6748",
+    "#5B7C99",
+    "#A9805B",
+)
+
+DELIVERY_PERSONNEL_STATUS_LABELS = {
+    "available": "Available",
+    "on_delivery": "Out for Delivery",
+    "offline": "Offline",
+}
+
+DELIVERY_PERSONNEL_STATUS_COLORS = {
+    "available": "#2E7D32",
+    "on_delivery": "#E65100",
+    "offline": "#9E9E9E",
+}
+
+
+def _geo_distance_km(lat1, lng1, lat2, lng2):
+    if None in (lat1, lng1, lat2, lng2):
+        return None
+    return round(DeliveryZoneService._haversine_km(lat1, lng1, lat2, lng2), 2)
+
+
+def _delivery_store_payload():
+    config = current_app.config
+    latitude = parse_coordinate(config.get("STORE_LATITUDE"), -90, 90)
+    longitude = parse_coordinate(config.get("STORE_LONGITUDE"), -180, 180)
+    details = config.get("STORE_DETAILS") or {}
+    address = ", ".join(
+        part
+        for part in (
+            details.get("address_line1"),
+            details.get("address_line2"),
+            details.get("city"),
+            details.get("pincode"),
+        )
+        if part
+    )
+    return {
+        "name": details.get("name") or config.get("BAKERY_NAME") or "Store",
+        "address": address,
+        "phone": details.get("phone"),
+        "latitude": latitude,
+        "longitude": longitude,
+        "has_location": latitude is not None and longitude is not None,
+    }
+
+
+def _active_delivery_orders():
+    return scoped_order_query().filter(
+        Order.fulfillment_type == "DELIVERY",
+        Order.status.in_(DELIVERY_ACTIVE_STATUSES),
+    )
+
+
+def _order_delivery_address(order):
+    return ", ".join(
+        str(part)
+        for part in (
+            order.address_line1,
+            order.address_line2,
+            order.city,
+            order.pincode,
+        )
+        if part
+    )
+
+
+def _delivery_map_orders_payload(orders):
+    payload = []
+    for order in orders:
+        delivery = order.delivery
+        agent = delivery.agent if delivery else None
+        has_location = (
+            order.delivery_latitude is not None and order.delivery_longitude is not None
+        )
+        payload.append(
+            {
+                "id": order.id,
+                "order_number": order.order_number,
+                "customer": order.customer.name if order.customer else "Guest",
+                "status": order.status,
+                "agent_id": agent.id if agent else None,
+                "agent_name": agent.name if agent else None,
+                "latitude": order.delivery_latitude if has_location else None,
+                "longitude": order.delivery_longitude if has_location else None,
+                "has_location": has_location,
+                "address": _order_delivery_address(order),
+            }
+        )
+    return payload
+
+
+def _delivery_map_personnel_payload():
+    agents = (
+        scoped_agent_query(DeliveryAgent.query).order_by(DeliveryAgent.name.asc()).all()
+    )
+    payload = []
+    for agent in agents:
+        open_delivery = (
+            agent.deliveries.filter(Delivery.status != "DELIVERED")
+            .order_by(Delivery.assigned_time.desc())
+            .first()
+        )
+        if not agent.user or not agent.user.is_active:
+            status = "offline"
+        elif open_delivery:
+            status = "on_delivery"
+        else:
+            status = "available"
+        has_location = (
+            agent.current_latitude is not None and agent.current_longitude is not None
+        )
+        payload.append(
+            {
+                "id": agent.id,
+                "name": agent.name,
+                "phone": agent.phone,
+                "branch_id": agent.branch_id,
+                "branch_name": agent.branch.name if agent.branch else None,
+                "status": status,
+                "status_label": DELIVERY_PERSONNEL_STATUS_LABELS[status],
+                "color": DELIVERY_PERSONNEL_STATUS_COLORS[status],
+                "order_id": open_delivery.order_id if open_delivery else None,
+                "order_number": (
+                    open_delivery.order.order_number
+                    if open_delivery and open_delivery.order
+                    else None
+                ),
+                "latitude": agent.current_latitude if has_location else None,
+                "longitude": agent.current_longitude if has_location else None,
+                "has_location": has_location,
+                "last_location_at": (
+                    agent.last_location_at.isoformat()
+                    if agent.last_location_at
+                    else None
+                ),
+            }
+        )
+    return payload
+
+
+def _delivery_map_zones_payload(store, orders):
+    bands = (
+        scope_query_to_admin_branch(
+            DeliveryDistanceBand.query,
+            DeliveryDistanceBand.branch_id,
+            include_unassigned=True,
+        )
+        .filter(DeliveryDistanceBand.is_active.is_(True))
+        .order_by(
+            DeliveryDistanceBand.branch_id.asc(),
+            DeliveryDistanceBand.min_distance_km.asc(),
+        )
+        .all()
+    )
+    branch_ids = {band.branch_id for band in bands}
+    settings_by_branch = {}
+    if branch_ids:
+        for setting in DeliveryZoneSetting.query.filter(
+            DeliveryZoneSetting.branch_id.in_(branch_ids)
+        ).all():
+            settings_by_branch[setting.branch_id] = setting
+
+    order_distances = []
+    if store["has_location"]:
+        for order in orders:
+            distance = _geo_distance_km(
+                store["latitude"],
+                store["longitude"],
+                order.delivery_latitude,
+                order.delivery_longitude,
+            )
+            if distance is not None:
+                order_distances.append((order.branch_id, distance))
+
+    payload = []
+    for index, band in enumerate(bands):
+        setting = settings_by_branch.get(band.branch_id)
+        min_km = float(band.min_distance_km or 0)
+        max_km = float(band.max_distance_km or 0)
+        active_orders = sum(
+            1
+            for branch_id, distance in order_distances
+            if branch_id == band.branch_id and min_km < distance <= max_km
+        )
+        payload.append(
+            {
+                "id": band.id,
+                "branch_id": band.branch_id,
+                "branch_name": band.branch.name if band.branch else None,
+                "name": f"{min_km:g} – {max_km:g} KM",
+                "min_km": min_km,
+                "max_km": max_km,
+                "delivery_fee": float(band.delivery_fee or 0),
+                "free_radius_km": (
+                    float(setting.free_radius_km or 0) if setting else None
+                ),
+                "min_order_value": (
+                    float(setting.min_order_value or 0) if setting else None
+                ),
+                "active_orders": active_orders,
+                "color": DELIVERY_ZONE_COLORS[index % len(DELIVERY_ZONE_COLORS)],
+            }
+        )
+    return payload
+
+
+def _delivery_map_routes_payload(store, orders):
+    if not store["has_location"]:
+        return []
+    payload = []
+    for order in orders:
+        delivery = order.delivery
+        agent = delivery.agent if delivery else None
+        if agent is None:
+            continue
+        if order.delivery_latitude is None or order.delivery_longitude is None:
+            continue
+        agent_has_location = (
+            agent.current_latitude is not None and agent.current_longitude is not None
+        )
+        points = [
+            {
+                "lat": store["latitude"],
+                "lng": store["longitude"],
+                "role": "store",
+            }
+        ]
+        if agent_has_location:
+            points.append(
+                {
+                    "lat": agent.current_latitude,
+                    "lng": agent.current_longitude,
+                    "role": "personnel",
+                }
+            )
+        points.append(
+            {
+                "lat": order.delivery_latitude,
+                "lng": order.delivery_longitude,
+                "role": "customer",
+            }
+        )
+        payload.append(
+            {
+                "order_id": order.id,
+                "order_number": order.order_number,
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "has_live_location": agent_has_location,
+                "points": points,
+            }
+        )
+    return payload
+
+
+def _delivery_map_payload():
+    store = _delivery_store_payload()
+    orders = _active_delivery_orders().order_by(Order.placed_at.desc()).limit(200).all()
+    return {
+        "store": store,
+        "zones": _delivery_map_zones_payload(store, orders),
+        "personnel": _delivery_map_personnel_payload(),
+        "orders": _delivery_map_orders_payload(orders),
+        "routes": _delivery_map_routes_payload(store, orders),
+        "generated_at": utcnow().isoformat(),
+        "branch_scope_label": admin_data_scope_label(),
+    }
+
+
+def _delivery_tracking_payload():
+    orders = _active_delivery_orders().order_by(Order.placed_at.desc()).all()
+    payload = []
+    for order in orders:
+        delivery = order.delivery
+        agent = delivery.agent if delivery else None
+        agent_has_location = bool(
+            agent
+            and agent.current_latitude is not None
+            and agent.current_longitude is not None
+        )
+        customer_has_location = (
+            order.delivery_latitude is not None and order.delivery_longitude is not None
+        )
+        distance_remaining = None
+        if agent_has_location and customer_has_location:
+            distance_remaining = _geo_distance_km(
+                agent.current_latitude,
+                agent.current_longitude,
+                order.delivery_latitude,
+                order.delivery_longitude,
+            )
+        payload.append(
+            {
+                "order_id": order.id,
+                "order_number": order.order_number,
+                "customer": order.customer.name if order.customer else "Guest",
+                "status": order.status,
+                "status_label": ORDER_STATUS_LABELS.get(
+                    order.status, (order.status or "").replace("_", " ").title()
+                ),
+                "agent_id": agent.id if agent else None,
+                "agent_name": agent.name if agent else None,
+                "distance_remaining_km": distance_remaining,
+                "eta_minutes": delivery.eta_minutes if delivery else None,
+                "last_location_at": (
+                    agent.last_location_at.isoformat()
+                    if agent and agent.last_location_at
+                    else None
+                ),
+                "has_live_location": agent_has_location,
+                "address": _order_delivery_address(order),
+            }
+        )
+    return payload
+
+
+@admin_bp.route("/delivery/map")
+@admin_required
+@manager_required
+def delivery_map():
+    return render_template(
+        "admin/delivery_map.html",
+        initial_map_data=_delivery_map_payload(),
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/map/data")
+@admin_required
+@manager_required
+def delivery_map_data():
+    response = jsonify(_delivery_map_payload())
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@admin_bp.route("/delivery/tracking")
+@admin_required
+@manager_required
+def delivery_tracking():
+    return render_template(
+        "admin/delivery_tracking.html",
+        initial_tracking=_delivery_tracking_payload(),
+        branch_scope_label=admin_data_scope_label(),
+    )
+
+
+@admin_bp.route("/delivery/tracking/data")
+@admin_required
+@manager_required
+def delivery_tracking_data():
+    response = jsonify({"deliveries": _delivery_tracking_payload()})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @admin_bp.route("/branches")
 @admin_required
 @manager_required
@@ -4336,6 +7546,31 @@ def toggle_branch_status(branch_id):
         "success" if branch.is_active else "warning",
     )
     return redirect(url_for("admin.branches"))
+
+
+@admin_bp.route("/branches/<int:branch_id>/edit", methods=["POST"])
+@admin_required
+@manager_required
+def edit_branch(branch_id):
+    branch = scoped_branch_or_404(branch_id)
+    name = (request.form.get("name") or "").strip()
+    if not name:
+        flash("Branch name is required.", "danger")
+        return redirect(url_for("admin.branches"))
+    duplicate = Branch.query.filter(
+        func.lower(Branch.name) == name.lower(), Branch.id != branch.id
+    ).first()
+    if duplicate:
+        flash("Another branch already uses that name.", "warning")
+        return redirect(url_for("admin.branches"))
+    branch.name = name
+    branch.manager_name = (request.form.get("manager_name") or "").strip() or None
+    branch.phone = (request.form.get("phone") or "").strip() or None
+    branch.address = (request.form.get("address") or "").strip() or None
+    branch.is_active = request.form.get("status") != "closed"
+    db.session.commit()
+    flash(f"Branch '{branch.name}' updated.", "success")
+    return redirect(url_for("admin.branches", _anchor=f"branch-{branch.id}"))
 
 
 @admin_bp.route("/branches/<int:branch_id>/employees/add", methods=["POST"])
@@ -5456,24 +8691,25 @@ def add_agent():
     phone = (request.form.get("phone") or "").strip()
     email = (request.form.get("email") or "").strip().lower()
     password = (request.form.get("password") or "").strip()
+    next_url = _safe_internal_redirect(request.form.get("next"), "admin.agents")
 
     if len(name) < 2:
         flash("Agent name must be at least 2 characters.", "danger")
-        return redirect(url_for("admin.agents"))
+        return redirect(next_url)
     if not phone:
         flash("Phone number is required.", "danger")
-        return redirect(url_for("admin.agents"))
+        return redirect(next_url)
     if not email:
         flash("Email is required.", "danger")
-        return redirect(url_for("admin.agents"))
+        return redirect(next_url)
     password_errors = validate_password(password)
     if password_errors:
         for err in password_errors:
             flash(err, "danger")
-        return redirect(url_for("admin.agents"))
+        return redirect(next_url)
     if User.query.filter_by(email=email).first():
         flash("That email is already in use.", "danger")
-        return redirect(url_for("admin.agents"))
+        return redirect(next_url)
 
     user = User(
         name=name,
@@ -5516,7 +8752,7 @@ def add_agent():
     else:
         flash(f"Delivery account created for {name}.", "success")
         current_app.logger.info("Delivery account created: %s", email)
-    return redirect(url_for("admin.agents"))
+    return redirect(next_url)
 
 
 @admin_bp.route("/agents/<int:agent_id>/reset-password", methods=["POST"])
@@ -5601,30 +8837,70 @@ def toggle_agent_access(agent_id):
 @admin_required
 @manager_required
 def analytics():
-    selected_period = (request.args.get("period") or "month").strip().lower()
-    if selected_period not in PERIOD_LABELS:
+    start_date = request.args.get("from") or request.args.get("start_date")
+    end_date = request.args.get("to") or request.args.get("end_date")
+    selected_period = "custom" if start_date or end_date else (
+        request.args.get("period") or "month"
+    ).strip().lower()
+    if selected_period not in PERIOD_LABELS and selected_period != "custom":
         selected_period = "month"
-    selected_granularity = request.args.get("granularity") or default_granularity(
-        selected_period
+    requested_granularity = (request.args.get("granularity") or "").strip().lower()
+    selected_granularity = (
+        requested_granularity
+        if requested_granularity in {"hour", "day", "month"}
+        else (
+            custom_range_granularity(start_date=start_date, end_date=end_date)
+            if selected_period == "custom"
+            else default_granularity(selected_period)
+        )
     )
-    selected_payload = analytics_payload(
-        selected_period, granularity=selected_granularity
-    )
-    period_keys = ["today", "week", "month", "year"]
+    try:
+        selected_payload = analytics_payload(
+            selected_period,
+            granularity=selected_granularity,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except ValueError as exc:
+        abort(400, description=str(exc))
+
+    if selected_period == "custom":
+        selected_period_label = f"{start_date} – {end_date}"
+    else:
+        selected_period_label = selected_payload["period_label"]
+
+    kpi_cards = [
+        {
+            "key": "revenue",
+            "label": f"{selected_period_label} Revenue",
+            "value": f"₹{selected_payload['revenue']:,.0f}",
+        },
+        {
+            "key": "orders",
+            "label": f"{selected_period_label} Orders",
+            "value": f"{selected_payload['delivered_paid_count']:,}",
+        },
+        {
+            "key": "avg_order_value",
+            "label": f"{selected_period_label} Avg Order Value",
+            "value": f"₹{selected_payload['avg_order_value']:,.2f}",
+        },
+        {
+            "key": "units",
+            "label": f"{selected_period_label} Units Sold",
+            "value": f"{selected_payload['units_sold_total']:,}",
+        },
+    ]
 
     return render_template(
         "admin/analytics.html",
-        revenue_cards=[
-            {
-                "period": period,
-                "label": PERIOD_LABELS[period],
-                "revenue": float(total_revenue(period)),
-            }
-            for period in period_keys
-        ],
-        best_sellers={period: top_selling_product(period) for period in period_keys},
+        kpi_cards=kpi_cards,
+        best_sellers=selected_payload["top_sellers"],
         selected_period=selected_period,
         selected_payload=selected_payload,
+        selected_period_label=selected_period_label,
+        selected_start_date=start_date or "",
+        selected_end_date=end_date or "",
         period_labels=PERIOD_LABELS,
     )
 
@@ -5634,8 +8910,8 @@ def analytics():
 @manager_required
 def analytics_revenue_api():
     period = (request.args.get("period") or "month").strip().lower()
-    start_date = request.args.get("start_date")
-    end_date = request.args.get("end_date")
+    start_date = request.args.get("from") or request.args.get("start_date")
+    end_date = request.args.get("to") or request.args.get("end_date")
     if start_date or end_date:
         period = "custom"
     granularity = request.args.get("granularity") or default_granularity(period)
@@ -6261,7 +9537,15 @@ def forecasts():
     return render_template("admin/forecasts.html")
 
 
-KDS_QUEUE_STATUSES = ("PLACED", "PREPARING")
+KDS_QUEUE_STATUSES = ("PLACED", "CONFIRMED", "PREPARING", "BAKING", "DECORATING", "PACKING")
+KDS_ACTIONS = {
+    "PLACED": ("BAKING", "Start baking"),
+    "CONFIRMED": ("BAKING", "Start baking"),
+    "PREPARING": ("PACKING", "Move to packing"),
+    "BAKING": ("PACKING", "Move to packing"),
+    "DECORATING": ("PACKING", "Move to packing"),
+    "PACKING": ("PACKED", "Mark packed"),
+}
 KDS_PRIORITY_KEYWORDS = ("priority", "urgent", "rush", "asap")
 
 
@@ -6274,6 +9558,12 @@ def _kds_order_age_minutes(order, now):
 def _delivery_slot_start_minutes(slot):
     if not slot:
         return None
+    if slot.startswith("Pickup at "):
+        try:
+            pickup_time = datetime.strptime(slot, "Pickup at %I:%M %p").time()
+        except ValueError:
+            return None
+        return pickup_time.hour * 60 + pickup_time.minute
     start = slot.split("-")[0].strip()
     if ":" not in start:
         return None
@@ -6315,6 +9605,150 @@ def _kds_priority_reasons(order, now):
     return reasons
 
 
+@admin_bp.post("/kds/orders/<int:order_id>")
+@admin_required
+@operations_required
+def kitchen_action(order_id):
+    scoped_order_or_404(order_id, include_unassigned=True)
+    order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+    action = request.form.get("action")
+    try:
+        if order.status not in KDS_QUEUE_STATUSES:
+            raise ValidationError("This order has left the kitchen queue.")
+        if action == "acknowledge":
+            item = order.items.filter_by(id=request.form.get("item_id", type=int)).populate_existing().first_or_404()
+            edited_at = item.cake_message_edited_at
+            if not edited_at or request.form.get("message_version") != edited_at.isoformat():
+                raise ValidationError("The wording has changed again. Review the latest message.")
+            if item.has_unacknowledged_wording:
+                item.cake_message_acknowledged_at = utcnow()
+                order.mark_status_change()
+                db.session.commit()
+        else:
+            if action != KDS_ACTIONS[order.status][0]:
+                raise ValidationError("The kitchen stage has changed. Review the current queue.")
+            if any(item.has_unacknowledged_wording for item in order.items.all()):
+                raise ValidationError("Acknowledge the changed cake wording before continuing.")
+            if action == "PACKED":
+                required = fulfillment_checklist(order)
+                checked = set(request.form.getlist("packing_check"))
+                if set(required) != checked:
+                    raise ValidationError("Complete every packing check before marking the order packed.")
+                order.packing_checks = required
+            if action == "PACKED" and order.fulfillment_type == "PICKUP":
+                shelf = (request.form.get("pickup_shelf") or "").strip()
+                count = request.form.get("pickup_package_count", type=int)
+                if not shelf or len(shelf) > 80 or not count or not 1 <= count <= 999:
+                    raise ValidationError("Enter the pickup shelf and package count.")
+                order.pickup_shelf = shelf
+                order.pickup_package_count = count
+            get_container().order_service.update_order_status(
+                order.id, action, actor="kitchen", actor_id=current_user.id,
+                expected_version=request.form.get("expected_version"),
+            )
+        from realtime.events import emit_kds_refresh
+
+        emit_kds_refresh(order.branch_id)
+    except (ConflictError, ValidationError) as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    return redirect(url_for("admin.kitchen_display"))
+
+
+def fulfillment_checklist(order):
+    checks = {}
+    for item in order.items.all():
+        if item.shortage_refunded:
+            continue
+        prefix = f"Box {item.box_group} · " if item.box_group else ""
+        checks[f"item-{item.id}"] = f"{prefix}{item.quantity} × {item.product_name}"
+        if item.displayed_care_instructions:
+            checks[f"care-{item.id}"] = f"Care card for {item.product_name}"
+    if (order.gift_details or {}).get("note"):
+        checks["gift-note"] = "Gift note"
+    for index, recipient in enumerate(order.bulk_destinations or []):
+        checks[f"parcel-{index}"] = f"Label parcel {index + 1} for {recipient['name']}"
+        if recipient.get("note"):
+            checks[f"gift-note-{index}"] = f"Gift note for {recipient['name']}"
+    return checks
+
+
+@admin_bp.get("/orders/attention")
+@admin_required
+@operations_required
+def orders_attention():
+    now = bakery_local_datetime().replace(tzinfo=None)
+    ready = {"PACKED", "READY_FOR_PICKUP"}
+    active = set(KDS_QUEUE_STATUSES) | ready | {"AWAITING_PAYMENT", "ON_HOLD"}
+    orders = scoped_order_query(
+        Order.query.filter(Order.status.in_(active)), include_unassigned=True
+    ).order_by(Order.delivery_date, Order.placed_at).all()
+    rows = []
+    for order in orders:
+        mins = _delivery_slot_start_minutes(order.delivery_slot)
+        due = datetime.combine(order.delivery_date, time.min) + timedelta(minutes=mins or 0) if order.delivery_date else None
+        if due and order.status == "AWAITING_PAYMENT" and (order.gift_details or order.bulk_destinations) and due <= now + timedelta(hours=24):
+            rows.append((order, "Gift payment due", url_for("admin.order_detail", order_id=order.id, _anchor="gift-payment")))
+        if due and order.status in KDS_QUEUE_STATUSES and due < now:
+            rows.append((order, "Kitchen order overdue", url_for("admin.kitchen_display", _anchor=f"kitchen-{order.id}")))
+        end_minutes = _delivery_slot_start_minutes((order.delivery_slot or "").split(" - ")[-1])
+        pickup_end = datetime.combine(order.delivery_date, time.min) + timedelta(minutes=end_minutes or mins or 1439) if order.delivery_date else None
+        if order.pickup_is_ready and pickup_end and pickup_end < now:
+            rows.append((order, "Pickup window passed", url_for("admin.order_detail", order_id=order.id, _anchor="pickup-follow-up")))
+        for item in order.items.all():
+            if item.unavailable_offer and not item.unavailable_resolution:
+                rows.append((order, f"Unresolved shortage · {item.product_name}", url_for("admin.order_shortages") if admin_tier_meets(current_user, "manager") else url_for("admin.order_detail", order_id=order.id)))
+            if order.status in {"PLACED", "CONFIRMED"} and item.product and not item.shortage_refunded:
+                low = [row.raw_material.name for row in item.product.recipe_items.all()
+                       if row.raw_material and row.raw_material.stock_status in {"low_stock", "out_of_stock"}]
+                if low:
+                    rows.append((order, f"Stock at risk · {', '.join(low)}", url_for("admin.order_detail", order_id=order.id, _anchor="stock-follow-up")))
+    return render_template("admin/orders_attention.html", rows=rows, orders=orders)
+
+
+@admin_bp.post("/orders/<int:order_id>/handover")
+@admin_required
+@operations_required
+def save_handover_note(order_id):
+    order = scoped_order_or_404(order_id, include_unassigned=True)
+    note = (request.form.get("note") or "").strip()
+    if not note or len(note) > 1200:
+        abort(400)
+    if request.form.get("pickup_date"):
+        order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+        if not order.pickup_is_ready:
+            abort(409)
+        try:
+            day = date.fromisoformat(request.form["pickup_date"])
+            slot = get_container().slot_service.validate_pickup_selection(day, selected_slot=request.form.get("pickup_slot", ""))
+        except (ValueError, ValidationError):
+            flash("Choose a future pickup window.", "warning")
+            return redirect(url_for("admin.order_detail", order_id=order_id, _anchor="pickup-follow-up"))
+        order.delivery_date, order.delivery_slot = day, slot
+        order.mark_status_change()
+        get_container().notification_engine.create_kitchen_alert(order, refresh=True)
+        db.session.add(Notification(
+            user_id=order.user_id, type="order", title="Pickup window updated",
+            message=f"Collect your order on {day} during {slot}.",
+            link=url_for("customer.pickup_handoff", order_id=order.id),
+        ))
+    get_container().order_service._record_status_history(
+        order, order.status, order.status, actor_id=current_user.id,
+        source="shift_handover", internal_note=note,
+    )
+    db.session.commit()
+    flash("Handover note saved.", "success")
+    return redirect(url_for("admin.orders_attention", _anchor=f"handover-{order.id}"))
+
+
+@admin_bp.get("/orders/<int:order_id>/buyer-preview")
+@admin_required
+@operations_required
+def buyer_order_preview(order_id):
+    order = scoped_order_or_404(order_id, include_unassigned=True)
+    return render_template("admin/buyer_order_preview.html", order=order, items=order.items.all()), 200, {"Cache-Control": "private, no-store"}
+
+
 @admin_bp.route("/kds")
 @admin_required
 @operations_required
@@ -6328,10 +9762,24 @@ def kitchen_display():
         .order_by(Order.placed_at.asc())
         .all()
     )
+    schedule = get_container().delivery_schedule_service
+    branch_slots = {
+        branch_id: {slot.label: slot.start_time for slot in schedule.slots(branch_id)}
+        for branch_id in {order.branch_id for order in orders}
+    }
+
+    def due_order(order):
+        slot = branch_slots[order.branch_id].get(order.delivery_slot)
+        minutes = slot.hour * 60 + slot.minute if slot is not None else _delivery_slot_start_minutes(order.delivery_slot)
+        return order.delivery_date or date.max, minutes if minutes is not None else 1440, order.placed_at or datetime.max
+
+    orders.sort(key=due_order)
     priority_orders = []
     queue_orders = []
     for order in orders:
         order.kds_age_minutes = _kds_order_age_minutes(order, now)
+        order.kds_action = KDS_ACTIONS[order.status]
+        order.kds_checks = fulfillment_checklist(order) if order.status == "PACKING" else {}
         order.kds_priority_reasons = _kds_priority_reasons(order, now)
         if order.kds_priority_reasons:
             priority_orders.append(order)
@@ -6347,17 +9795,51 @@ def kitchen_display():
     )
 
 
+@admin_bp.route("/my-login", methods=["GET", "POST"])
+@admin_required
+def my_login():
+    if request.method == "POST":
+        current_password = request.form.get("current_password", "")
+        new_password = request.form.get("new_password", "")
+        confirm_password = request.form.get("confirm_password", "")
+        errors = validate_password(new_password)
+
+        if not current_user.check_password(current_password):
+            errors.insert(0, "Current password is incorrect.")
+        if new_password != confirm_password:
+            errors.append("New passwords do not match.")
+        if current_user.check_password(new_password):
+            errors.append("Choose a password different from your current password.")
+
+        if errors:
+            for error in errors:
+                flash(error, "danger")
+            return redirect(url_for("admin.my_login"))
+
+        current_user.set_password(new_password)
+        db.session.commit()
+        flash("Your password has been updated.", "success")
+        return redirect(url_for("admin.my_login"))
+
+    return render_template("admin/my_login.html")
+
+
 @admin_bp.route("/staff")
 @admin_required
 @owner_required
 def staff():
-    staff_users = (
-        User.query.filter(
-            User.role.in_(
-                ("admin", "super_admin", "branch_manager", "cashier", "kitchen_staff")
-            )
+    staff_query = User.query.filter(
+        User.role.in_(
+            ("admin", "super_admin", "branch_manager", "cashier", "kitchen_staff")
         )
-        .order_by(User.is_active.desc(), User.admin_tier.desc(), User.name.asc())
+    )
+    selected_branch_id = current_admin_branch_id()
+    if selected_branch_id is not None:
+        staff_query = staff_query.filter(User.branch_id == selected_branch_id)
+    staff_users = (
+        staff_query.order_by(
+            User.is_active.desc(), User.admin_tier.desc(), User.name.asc()
+        )
         .all()
     )
     annotate_staff_access(staff_users)
@@ -6395,7 +9877,8 @@ def add_staff_member():
     password = (request.form.get("password") or "").strip()
     role = (request.form.get("role") or "admin").strip().lower()
     admin_tier = (request.form.get("admin_tier") or "staff").strip().lower()
-    branch_id = request.form.get("branch_id", type=int)
+    selected_branch_id = current_admin_branch_id()
+    branch_id = selected_branch_id or request.form.get("branch_id", type=int)
     if role not in STAFF_PORTAL_ROLE_VALUES:
         flash("Choose a valid staff role.", "danger")
         return redirect(url_for("admin.staff"))
@@ -6793,45 +10276,34 @@ def pos():
         .all()
     )
     if request.method == "POST":
-        import json
-        import uuid
+        from services.counter_sale_service import (
+            COUNTER_PAYMENT_MODES,
+            COUNTER_SALE_STATUSES,
+            create_counter_order,
+            parse_counter_sale_items,
+            resolve_gst_order_source,
+        )
 
         raw_items = request.form.get("cart_items") or ""
-        sale_items = []
-        if raw_items:
-            try:
-                decoded_items = json.loads(raw_items)
-            except (TypeError, ValueError):
-                decoded_items = []
-            for item in decoded_items if isinstance(decoded_items, list) else []:
-                try:
-                    variant_id = int(item.get("variant_id"))
-                    quantity = max(1, int(item.get("quantity") or 1))
-                except (TypeError, ValueError, AttributeError):
-                    continue
-                sale_items.append({"variant_id": variant_id, "quantity": quantity})
+        sale_items = parse_counter_sale_items(
+            raw_items,
+            fallback_variant_id=request.form.get("variant_id", type=int),
+            fallback_quantity=request.form.get("quantity", type=int) or 1,
+        )
         if not sale_items:
-            variant_id = request.form.get("variant_id", type=int)
-            quantity = max(1, request.form.get("quantity", type=int) or 1)
-            if variant_id:
-                sale_items.append({"variant_id": variant_id, "quantity": quantity})
+            return redirect(url_for("admin.pos"))
 
-        payment_mode = (request.form.get("payment_mode") or "CASH").strip().upper()
-        if payment_mode not in {"CASH", "CARD", "UPI", "SWIGGY", "ZOMATO", "OTHER"}:
-            payment_mode = "CASH"
-        gst_order_source = (
-            request.form.get("gst_order_source") or GST_ORDER_SOURCE_COUNTER_TAKEAWAY
-        ).strip().upper()
-        if payment_mode == "SWIGGY":
-            gst_order_source = GST_ORDER_SOURCE_ECOMMERCE_SWIGGY
-        elif payment_mode == "ZOMATO":
-            gst_order_source = GST_ORDER_SOURCE_ECOMMERCE_ZOMATO
-        if gst_order_source not in GST_ORDER_SOURCE_VALUES:
-            gst_order_source = GST_ORDER_SOURCE_COUNTER_TAKEAWAY
+        payment_mode_req = (request.form.get("payment_mode") or "CASH").strip().upper()
+        if payment_mode_req not in COUNTER_PAYMENT_MODES:
+            payment_mode_req = "CASH"
+        payment_mode = payment_mode_req
         sale_status = (request.form.get("sale_status") or "DELIVERED").strip().upper()
-        if sale_status not in {"DELIVERED", "PREPARING", "READY_FOR_PICKUP"}:
+        if sale_status not in COUNTER_SALE_STATUSES:
             sale_status = "DELIVERED"
-        initial_status = "PLACED" if sale_status == "DELIVERED" else sale_status
+        gst_order_source = resolve_gst_order_source(
+            payment_mode,
+            request.form.get("gst_order_source"),
+        )
         customer_name = (request.form.get("customer_name") or "").strip()
         customer_phone = (request.form.get("customer_phone") or "").strip()
         expected_versions = {}
@@ -6839,151 +10311,64 @@ def pos():
             expected_versions[str(variant.id)] = request.form.get(
                 f"expected_version_{variant.id}"
             )
-        order = None
-        stock_update_variant_ids = []
-        stock_update_material_ids = []
         try:
-            customer = None
-            if customer_phone:
-                customer = User.query.filter_by(
-                    phone=customer_phone,
-                    role="customer",
-                    is_active=True,
-                ).first()
-            with db.session.begin_nested():
-                if customer is None:
-                    guest_token = uuid.uuid4().hex[:10]
-                    customer = User(
-                        name=customer_name or "Walk-in Customer",
-                        email=f"walkin-{guest_token}@sweetcrumbs.local",
-                        role="customer",
-                        is_active=True,
-                        phone=customer_phone or None,
-                    )
-                    db.session.add(customer)
-                    db.session.flush()
+            branch_id = (
+                current_admin_branch_id()
+                if current_admin_branch_id() is not None
+                else current_app.config.get("DEFAULT_BRANCH_ID")
+            )
+            store_details = current_app.config["STORE_DETAILS"]
 
-                order_service = get_container().order_service
-                lines = []
-                subtotal = Decimal("0")
-                for item in sale_items:
-                    variant = db.session.get(ProductVariant, item["variant_id"])
-                    if variant is not None:
-                        abort_if_no_branch_access(
-                            variant.branch_id,
-                            include_unassigned=True,
-                        )
-                    line = order_service.build_line_from_variant(
-                        variant,
-                        item["quantity"],
-                    )
-                    lines.append(line)
-                    subtotal += line.unit_price * line.quantity
+            def _guard_branch(v):
+                if v is not None:
+                    abort_if_no_branch_access(v.branch_id, include_unassigned=True)
 
-                finance_service = get_container().finance_service
-                gst_rate = finance_service.resolve_active_sales_tax_rate()
-                gst_payload = finance_service.sales_gst_context(
-                    subtotal,
-                    rate_percent=gst_rate,
-                    gst_order_source=gst_order_source,
-                    channel="counter",
-                    source=payment_mode if payment_mode in {"SWIGGY", "ZOMATO"} else "POS",
-                    fulfillment_type="PICKUP",
-                )
-                total = (subtotal + gst_payload["gst_amount"]).quantize(
-                    Decimal("0.01")
-                )
-                store_details = current_app.config["STORE_DETAILS"]
-                creation = order_service.create_order(
-                    user_id=customer.id,
-                    branch_id=(
-                        current_admin_branch_id()
-                        if current_admin_branch_id() is not None
-                        else current_app.config.get("DEFAULT_BRANCH_ID")
-                    ),
-                    lines=lines,
-                    subtotal=subtotal,
-                    total=total,
-                    payment_method=payment_mode,
-                    payment_status="PENDING",
-                    status=initial_status,
-                    channel="counter",
-                    source=payment_mode if payment_mode in {"SWIGGY", "ZOMATO"} else "POS",
-                    fulfillment_type="PICKUP",
-                    gst_rate=gst_rate,
-                    gst_amount=gst_payload["gst_amount"],
-                    gst_taxable_amount=gst_payload["taxable_amount"],
-                    cgst_amount=gst_payload["cgst_amount"],
-                    sgst_amount=gst_payload["sgst_amount"],
-                    gst_supply_type=gst_payload["gst_supply_type"],
-                    gst_order_source=gst_payload["gst_order_source"],
-                    gst_liability_party=gst_payload["gst_liability_party"],
-                    gst_return_bucket=gst_payload["gst_return_bucket"],
-                    gst_invoice_note=gst_payload["gst_invoice_note"],
-                    ecommerce_operator=gst_payload["ecommerce_operator"],
-                    ecommerce_tcs_amount=gst_payload["ecommerce_tcs_amount"],
-                    address_line1=store_details.get("address_line1", ""),
-                    address_line2=store_details.get("address_line2", ""),
-                    city=store_details.get("city", ""),
-                    pincode=store_details.get("pincode", ""),
-                    phone=customer_phone or store_details.get("phone_tel", ""),
-                    delivery_slot="Walk-in",
-                    delivery_date=utcnow().date(),
-                    special_note=(request.form.get("special_note") or "").strip()
-                    or None,
-                    actor_id=current_user.id,
-                    payment_reason="pos_sale",
-                    expected_versions=expected_versions,
-                )
-                order = creation.order
-                creation.payment.gateway_name = "manual_phone"
-                creation.payment.gateway_payload = json.dumps(
-                    {
-                        "provider": "manual_phone",
-                        "source": "manual_pos_terminal",
-                        "intended_order_status": sale_status,
-                        "amount_due": str(total),
-                        "base_taxable_value": str(gst_payload["taxable_amount"]),
-                        "cgst_amount": str(gst_payload["cgst_amount"]),
-                        "sgst_amount": str(gst_payload["sgst_amount"]),
-                        "gst_amount": str(gst_payload["gst_amount"]),
-                        "gst_liability_party": gst_payload["gst_liability_party"],
-                        "gst_return_bucket": gst_payload["gst_return_bucket"],
-                    },
-                    sort_keys=True,
-                )
-                stock_update_variant_ids = creation.stock_update_variant_ids
-                stock_update_material_ids = creation.stock_update_material_ids
-                get_container().audit_service.log(
-                    current_user.id,
-                    "pos_sale_created",
-                    "Order",
-                    order.id,
-                    before=None,
-                    after={
-                        "order_number": order.order_number,
-                        "channel": order.channel,
-                        "line_count": len(lines),
-                        "payment_mode": payment_mode,
-                        "payment_status": "PENDING",
-                        "intended_order_status": sale_status,
-                        "gst_order_source": gst_payload["gst_order_source"],
-                        "gst_amount": str(gst_payload["gst_amount"]),
-                        "total": str(total),
-                    },
-                    branch_id=order.branch_id,
-                    change_summary=(
-                        f"Counter bill created for order #{order.order_number}; "
-                        "awaiting POS payment."
-                    ),
-                )
+            result = create_counter_order(
+                sale_items=sale_items,
+                branch_id=branch_id,
+                actor_id=current_user.id,
+                payment_mode=payment_mode,
+                gst_order_source=gst_order_source,
+                sale_status=sale_status,
+                customer_name=customer_name,
+                customer_phone=customer_phone,
+                special_note=request.form.get("special_note"),
+                expected_versions=expected_versions,
+                created_by_staff_id=None,
+                store_details=store_details,
+                on_variant=_guard_branch,
+            )
+            order = result["order"]
+            get_container().audit_service.log(
+                current_user.id,
+                "pos_sale_created",
+                "Order",
+                order.id,
+                before=None,
+                after={
+                    "order_number": order.order_number,
+                    "channel": order.channel,
+                    "line_count": result["line_count"],
+                    "payment_mode": result["payment_mode"],
+                    "payment_status": "PENDING",
+                    "intended_order_status": result["sale_status"],
+                    "gst_order_source": result["gst_payload"]["gst_order_source"],
+                    "gst_amount": str(result["gst_payload"]["gst_amount"]),
+                    "total": str(result["total"]),
+                },
+                branch_id=order.branch_id,
+                change_summary=(
+                    f"Counter bill created for order #{order.order_number}; "
+                    "awaiting POS payment."
+                ),
+            )
             db.session.commit()
             emit_new_order(order)
-            for variant_id in set(stock_update_variant_ids):
+            for variant_id in set(result["stock_update_variant_ids"]):
                 variant = db.session.get(ProductVariant, variant_id)
                 if variant:
                     emit_stock_updated(variant, include_customer=True)
-            for material_id in set(stock_update_material_ids):
+            for material_id in set(result["stock_update_material_ids"]):
                 material = db.session.get(RawMaterial, material_id)
                 if material:
                     emit_stock_updated(material)
@@ -7265,6 +10650,29 @@ def subscriptions_admin():
     )
 
 
+@admin_bp.get("/products/<int:product_id>/preview")
+@admin_required
+@manager_required
+def catalogue_preview(product_id):
+    product = db.get_or_404(Product, product_id)
+    pricing = get_container().pricing_service
+    variants = [(variant, pricing.resolve_product_price(product, variant)["price"]) for variant in product.variants.all()]
+    return render_template("admin/catalogue_preview.html", product=product, variants=variants)
+
+
+@admin_bp.get("/orders/feedback")
+@admin_required
+@operations_required
+def order_item_feedback():
+    rows = {}
+    query = scoped_order_query(Order.query.join(OrderItem), include_unassigned=True).add_entity(OrderItem)
+    for order, item in query.filter(OrderItem.description_matched.isnot(None)).all():
+        key = (order.branch.name if order.branch else "Unassigned", item.product_name, item.variant_name)
+        replies = rows.setdefault(key, [0, 0])
+        replies[0 if item.description_matched else 1] += 1
+    return render_template("admin/order_item_feedback.html", rows=sorted(rows.items(), key=lambda row: tuple(x or "" for x in row[0])))
+
+
 @admin_bp.route("/corporate")
 @admin_required
 @manager_required
@@ -7305,9 +10713,12 @@ def corporate_dashboard():
 @admin_required
 @manager_required
 def corporate_inquiry_detail(inquiry_id):
+    from utils.fulfillment_links import customer_page_url, quote_share_token
+
     inquiry = db.get_or_404(CorporateInquiry, inquiry_id)
     return render_template(
         "admin/corporate_detail.html",
+        quote_url=lambda quote: customer_page_url("customer.shared_order_quote", token=quote_share_token(quote)),
         inquiry=inquiry,
         quotes=inquiry.quotes.order_by(CorporateQuote.version.desc()).all(),
         status_events=inquiry.status_history.order_by(
@@ -7329,6 +10740,44 @@ def corporate_inquiry_detail(inquiry_id):
             "expired",
         ],
     )
+
+
+@admin_bp.get("/corporate/<int:inquiry_id>/reference-photo")
+@admin_required
+@manager_required
+def corporate_reference_photo(inquiry_id):
+    inquiry = db.get_or_404(CorporateInquiry, inquiry_id)
+    if not inquiry.reference_photo:
+        abort(404)
+    return inquiry.reference_photo, 200, {"Content-Type": "image/jpeg", "Cache-Control": "private, no-store"}
+
+
+@admin_bp.post("/corporate/<int:inquiry_id>/quotes/<int:quote_id>/share")
+@admin_required
+@manager_required
+def share_corporate_quote(inquiry_id, quote_id):
+    from utils.fulfillment_links import quote_share_token
+
+    quote = CorporateQuote.query.filter_by(id=quote_id, inquiry_id=inquiry_id).with_for_update().first_or_404()
+    if quote.status not in {"draft", "sent"} or not quote.validity_date or quote.validity_date < utcnow().date():
+        flash("Set a current validity date on a draft quote before sharing.", "warning")
+    else:
+        for earlier in quote.inquiry.quotes.filter(
+            CorporateQuote.id != quote.id, CorporateQuote.status.in_(("sent", "approved")),
+        ).all():
+            earlier.status = "superseded"
+        quote.status = "sent"
+        quote.inquiry.status = "quote_sent"
+        buyer = User.query.filter(func.lower(User.email) == quote.inquiry.work_email.lower()).first()
+        if buyer:
+            db.session.add(Notification(
+                user_id=buyer.id, type="order", title="Your bakery quote is ready",
+                message="Review the priced items and delivery details in My quotes.",
+                link=url_for("customer.shared_order_quote", token=quote_share_token(quote)),
+            ))
+        db.session.commit()
+        flash("Quote ready to share. Copy the buyer link below.", "success")
+    return redirect(url_for("admin.corporate_inquiry_detail", inquiry_id=inquiry_id))
 
 
 @admin_bp.route("/corporate/<int:inquiry_id>/status", methods=["POST"])
@@ -8335,19 +11784,20 @@ def _finance_date_range():
 
 
 FINANCE_DASHBOARD_SECTIONS = (
-    ("profit-loss", "Profit & Loss"),
+    ("summary", "Summary"),
+    ("overview", "Overview"),
     ("sales-tax", "Sales Tax"),
-    ("vendor-breakdown", "Vendor Breakdown"),
+    ("vendor-breakdown", "Vendors"),
     ("financial-health", "Financial Health"),
-    ("recent-transactions", "Recent Transactions"),
-    ("selected-period", "Selected Period"),
+    ("recent-transactions", "Transactions"),
+    ("selected-period", "Period Review"),
 )
 
 
 def _finance_dashboard_section():
-    requested = (request.args.get("section") or "profit-loss").strip().lower()
+    requested = (request.args.get("section") or "overview").strip().lower()
     valid = {key for key, _label in FINANCE_DASHBOARD_SECTIONS}
-    return requested if requested in valid else "profit-loss"
+    return requested if requested in valid else "overview"
 
 
 def _finance_money(value):
@@ -8433,14 +11883,16 @@ def _finance_dashboard_period_summary(finance, selected, payload):
         end_date=previous_end,
     )
     previous_gst = finance.gst_summary(start_date=previous_start, end_date=previous_end)
+    previous_products = finance.product_ledger(
+        start_date=previous_start,
+        end_date=previous_end,
+    )
+    previous_vendors = finance.vendor_spend_report(
+        start_date=previous_start,
+        end_date=previous_end,
+    )
     previous_purchases = sum(
-        (
-            Decimal(str(row["total_spend"] or 0))
-            for row in finance.vendor_spend_report(
-                start_date=previous_start,
-                end_date=previous_end,
-            )
-        ),
+        (Decimal(str(row["total_spend"] or 0)) for row in previous_vendors),
         Decimal("0.00"),
     ).quantize(Decimal("0.01"))
     metrics = [
@@ -8450,12 +11902,20 @@ def _finance_dashboard_period_summary(finance, selected, payload):
         ("Expenses", payload["pnl"]["expenses"], previous_pnl["expenses"]),
         ("Profit", payload["pnl"]["net_profit"], previous_pnl["net_profit"]),
         ("GST", payload["gst"]["net_gst_liability"], previous_gst["net_gst_liability"]),
+        (
+            "Units",
+            sum(row["units_sold"] for row in payload["product_ledger"]),
+            sum(row["units_sold"] for row in previous_products),
+        ),
+        ("Vendors", len(payload["vendor_spend"]), len(previous_vendors)),
         ("Receivables", receivables, None),
         ("Payables", payables, None),
     ]
     return {
         "from": start_date,
         "to": end_date,
+        "purchases": purchases,
+        "payables": payables,
         "previous_from": previous_start.isoformat(),
         "previous_to": previous_end.isoformat(),
         "metrics": [
@@ -8473,6 +11933,37 @@ def _finance_dashboard_period_summary(finance, selected, payload):
     }
 
 
+def _finance_dashboard_summary_cards(payload, period_summary):
+    pnl = payload["pnl"]
+    gst = payload["gst"]
+    units = sum(row["units_sold"] for row in payload["product_ledger"])
+    specs = [
+        ("Total Revenue", "fa-arrow-trend-up", pnl["income"], "Revenue", "recent-transactions", "money"),
+        ("Purchases", "fa-basket-shopping", period_summary["purchases"], "Purchases", "vendor-breakdown", "money"),
+        ("Operating Expenses", "fa-receipt", pnl["expenses"], "Expenses", "overview", "money"),
+        ("GST Payable", "fa-file-invoice-dollar", gst["net_gst_liability"], "GST", "sales-tax", "money"),
+        ("Sales Units", "fa-boxes-stacked", units, "Units", "overview", "count"),
+        ("Vendors", "fa-truck-field", len(payload["vendor_spend"]), "Vendors", "vendor-breakdown", "count"),
+        ("Net Profit", "fa-chart-pie", pnl["net_profit"], "Profit", "overview", "money"),
+    ]
+    comparisons = {row["label"]: row for row in period_summary["metrics"]}
+    cards = []
+    for title, icon, value, comparison_label, section, value_type in specs:
+        comparison = comparisons[comparison_label]
+        growth = comparison["change"]
+        cards.append(
+            {
+                "title": title,
+                "icon": icon,
+                "value": _finance_money(value) if value_type == "money" else f"{int(value):,}",
+                "change": growth,
+                "comparison_available": comparison["comparison_available"],
+                "section": section,
+            }
+        )
+    return cards
+
+
 # ── FINANCE ──────────────────────────────────────────────────
 @admin_bp.route("/finance")
 @finance_required
@@ -8487,9 +11978,10 @@ def finance_dashboard():
         end_date=end_date,
     )
     selected = payload["selected_period"]
-    transactions = finance._transactions_in_period(selected["start"], selected["end"])[
-        :25
-    ]
+    transactions = finance.transaction_activity(
+        selected["start"], selected["end"], limit=25
+    )
+    period_summary = _finance_dashboard_period_summary(finance, selected, payload)
     return render_template(
         "admin/finance/dashboard.html",
         dashboard=payload,
@@ -8500,7 +11992,8 @@ def finance_dashboard():
         active_finance_section=active_section,
         finance_sections=FINANCE_DASHBOARD_SECTIONS,
         finance_money=_finance_money,
-        period_summary=_finance_dashboard_period_summary(finance, selected, payload),
+        period_summary=period_summary,
+        finance_summary_cards=_finance_dashboard_summary_cards(payload, period_summary),
         start_date=selected["start_date"],
         end_date=selected["end_date"],
         period=selected["period"],

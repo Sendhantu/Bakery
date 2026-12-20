@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Shared Cake Design — {{ bakery_name }}{% endblock %}
+{% block content %}
+<section class="page-wrap">
+  <div class="container" style="max-width:42rem">
+    <h1 class="section-title mb-3">Shared cake design</h1>
+    <div class="card">
+      <div class="card-body">
+        <p>{{ quote.summary_text if quote else draft.summary() }}</p>
+        {% if draft.required_date %}<p>Requested date · {{ draft.required_date.strftime('%d %B %Y') }}</p>{% endif %}
+        {% if quote %}<p class="mt-2"><strong>Current price · {{ format_inr(quote.unit_price) }}</strong></p>{% endif %}
+        <p class="mt-2">{{ availability_error or 'Available for the requested date with the current options.' }}</p>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

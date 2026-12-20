@@ -47,6 +47,7 @@ class ProductRepository:
                 [
                     product.name,
                     product.description,
+                    product.ingredients,
                     product.occasion_tags,
                     product.category.name if product.category else "",
                 ],

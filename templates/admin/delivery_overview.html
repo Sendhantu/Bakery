@@ -1,0 +1,91 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Overview — Admin{% endblock %}
+{% block content %}
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Delivery Overview</h1>
+      <p class="section-subtitle" style="margin-bottom:0">Live snapshot of today's delivery operations for {{ branch_scope_label }}.</p>
+    </div>
+    <div class="flex gap-2 flex-wrap">
+      <a href="{{ url_for('admin.delivery_orders') }}" class="btn btn-outline">Delivery Orders</a>
+      <a href="{{ url_for('admin.delivery_zones') }}" class="btn btn-outline">Delivery Zones</a>
+    </div>
+  </div>
+</section>
+
+<div class="stat-grid">
+  <div class="stat-card brown">
+    <div class="stat-value">{{ stats.today_orders }}</div>
+    <div class="stat-label">Deliveries Today</div>
+  </div>
+  <div class="stat-card orange">
+    <div class="stat-value">{{ stats.in_progress }}</div>
+    <div class="stat-label">In Progress</div>
+  </div>
+  <div class="stat-card rose">
+    <div class="stat-value">{{ stats.out_for_delivery }}</div>
+    <div class="stat-label">Out For Delivery</div>
+  </div>
+  <div class="stat-card green">
+    <div class="stat-value">{{ stats.delivered_today }}</div>
+    <div class="stat-label">Delivered Today</div>
+  </div>
+</div>
+
+<div class="stat-grid">
+  <div class="stat-card green">
+    <div class="stat-value">{{ stats.riders_available }}</div>
+    <div class="stat-label">Riders Available</div>
+  </div>
+  <div class="stat-card orange">
+    <div class="stat-value">{{ stats.riders_busy }}</div>
+    <div class="stat-label">Riders On Delivery</div>
+  </div>
+  <div class="stat-card rose">
+    <div class="stat-value">{{ stats.riders_offline }}</div>
+    <div class="stat-label">Riders Offline</div>
+  </div>
+  <div class="stat-card brown">
+    <div class="stat-value">₹{{ '%.0f'|format(stats.delivery_fees_today) }}</div>
+    <div class="stat-label">Delivery Fees Today</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header flex justify-between items-center gap-2 flex-wrap">
+    <span>Recent Delivery Orders</span>
+    <a href="{{ url_for('admin.delivery_orders') }}" class="btn btn-outline btn-sm">View all</a>
+  </div>
+  <div class="table-responsive">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Order</th>
+          <th>Customer</th>
+          <th>Placed</th>
+          <th>Status</th>
+          <th>Rider</th>
+          <th>Delivery Fee</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for order in recent %}
+        {% set delivery = order.delivery %}
+        <tr>
+          <td><a href="{{ url_for('admin.order_detail', order_id=order.id) }}">{{ order.order_number }}</a></td>
+          <td>{{ order.customer.name if order.customer else 'Guest' }}</td>
+          <td>{{ order.placed_at.strftime('%d %b %H:%M') if order.placed_at else '-' }}</td>
+          <td><span class="admin-status-badge" data-status="{{ (order.status or 'unknown')|lower }}">{{ (order.status or 'UNKNOWN')|replace('_', ' ')|title }}</span></td>
+          <td>{% if delivery and delivery.agent %}{{ delivery.agent.name }}{% else %}<span class="text-muted">Unassigned</span>{% endif %}</td>
+          <td>₹{{ '%.0f'|format(order.delivery_charge or 0) }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted">No delivery orders yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

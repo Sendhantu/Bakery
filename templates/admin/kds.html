@@ -1,7 +1,7 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Kitchen Display — Admin{% endblock %}
 {% macro kitchen_order_card(order, priority=False) %}
-<article class="kds-order-card {% if priority %}kds-priority-card{% endif %}" data-kds-order="{{ order.id }}" data-kds-priority="{% if priority %}true{% else %}false{% endif %}">
+<article id="kitchen-{{ order.id }}" class="kds-order-card {% if priority %}kds-priority-card{% endif %}" data-kds-order="{{ order.id }}" data-kds-priority="{% if priority %}true{% else %}false{% endif %}">
   <div class="kds-order-top">
     <div>
       <span class="portal-auth-kicker">Order</span>
@@ -26,15 +26,38 @@
   {% endif %}
 
   <ul class="kds-item-list">
-    {% for item in order.items.all() %}
+    {% for item in order.items.all() if not item.shortage_refunded %}
     <li>
       <strong>{{ item.quantity }}x</strong>
       <span>{{ item.product_name or 'Product' }}</span>
       {% if item.variant_name %}<small>{{ item.variant_name }}</small>{% endif %}
+      {% include 'shared/_personalized_order_item.html' %}
+      {% if item.has_unacknowledged_wording %}
+      <form method="post" action="{{ url_for('admin.kitchen_action', order_id=order.id) }}" style="grid-column:2/-1">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="item_id" value="{{ item.id }}">
+        <input type="hidden" name="message_version" value="{{ item.cake_message_edited_at.isoformat() }}">
+        <button class="btn btn-outline btn-sm" name="action" value="acknowledge">Acknowledge wording</button>
+      </form>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>
+  {% if order.gift_details and order.gift_details.note %}<p class="kds-note"><strong>Gift note</strong> · {{ order.gift_details.note }}</p>{% endif %}
+  <a href="{{ url_for('admin.kitchen_ticket', order_id=order.id) }}" class="btn btn-outline btn-sm">Kitchen ticket</a>
 
+  <form class="mt-2" method="post" action="{{ url_for('admin.kitchen_action', order_id=order.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="expected_version" value="{{ order.version }}">
+    {% for key, label in order.kds_checks.items() %}
+    <label class="form-group"><input type="checkbox" name="packing_check" value="{{ key }}" required> {{ label }}</label>
+    {% endfor %}
+    {% if order.kds_action[0] == 'PACKED' and order.fulfillment_type == 'PICKUP' %}
+    <label class="form-group"><span class="form-label">Pickup shelf</span><input class="form-control" name="pickup_shelf" maxlength="80" value="{{ order.pickup_shelf or '' }}" required></label>
+    <label class="form-group"><span class="form-label">Packages</span><input class="form-control" type="number" min="1" max="999" name="pickup_package_count" value="{{ order.pickup_package_count or '' }}" required></label>
+    {% endif %}
+    <button class="btn btn-primary btn-sm" name="action" value="{{ order.kds_action[0] }}">{{ order.kds_action[1] }}</button>
+  </form>
   {% if order.special_note %}
   <div class="kds-note">
     <strong>Kitchen note:</strong> {{ order.special_note }}

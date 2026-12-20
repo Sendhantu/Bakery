@@ -10,6 +10,8 @@ from services import (
     DeliveryCashService,
     DeliveryService,
     DeliveryZoneService,
+    DeliveryPricingService,
+    DeliveryScheduleService,
     FinanceExportService,
     FinanceService,
     ForecastService,
@@ -82,6 +84,8 @@ class ServiceContainer:
             self.delivery_cash_service,
         )
         self.delivery_zone_service = DeliveryZoneService(app.config)
+        self.delivery_pricing_service = DeliveryPricingService(app.config)
+        self.delivery_schedule_service = DeliveryScheduleService(app.config)
         self.storage_service = StorageService(app.config)
         self.pricing_service = PricingService()
         self.qr_service = QRService()

@@ -16,14 +16,18 @@ from bootstrap import get_container
 from clock import utcnow
 from exceptions import ValidationError
 from sqlalchemy import func, or_
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from hashlib import sha256
 from models import (
     db,
     Product,
+    Branch,
     ProductVariant,
     Category,
     Cart,
     Wishlist,
+    CakeDesign,
     Order,
     OrderItem,
     OrderStatusHistory,
@@ -45,6 +49,7 @@ from models import (
     LoyaltyLedger,
     OccasionReminder,
     CorporateInquiry,
+    CorporateQuote,
     CorporateInquiryStatusHistory,
     FraudAlert,
     DiningTable,
@@ -55,8 +60,12 @@ from models import (
     cache,
 )
 from recommendation_engine import get_recommendation_engine
+from services import cake_design_service, celebration_service
+from utils.fulfillment_links import gift_tracking_serializer, gift_tracking_url
+from utils.notifications import send_gift_delivery_update
 from realtime.events import (
     emit_new_order,
+    emit_kds_refresh,
     emit_order_cancelled,
     emit_order_refunded,
     emit_support_message,
@@ -67,6 +76,11 @@ from services import (
     get_customer_orders_page,
     get_customer_products_page,
     get_customer_wishlist_page,
+    get_home_offers,
+    get_home_bestsellers,
+    get_home_celebrations,
+    get_home_fresh_bakes,
+    get_home_reviews,
     page_args,
 )
 from utils import (
@@ -82,9 +96,11 @@ from utils import (
     is_valid_gstin,
     validate_address_payload,
 )
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
-import random, json, re
+import csv
+from io import StringIO
+import random, json, re, secrets
 
 customer_bp = Blueprint("customer", __name__)
 
@@ -217,14 +233,32 @@ def build_order_detail_context(order):
     status_history = order.status_history.order_by(
         OrderStatusHistory.created_at.asc()
     ).all() if hasattr(order, "status_history") else []
+    items = order.items.all()
+    offer_price_differences = {}
+    for item in items:
+        offer = item.unavailable_offer or {}
+        if offer.get("variant_id") and "price_difference" not in offer:
+            option = db.session.get(ProductVariant, offer["variant_id"])
+            if option:
+                offer_price_differences[item.id] = (option.current_price - item.unit_price) * item.quantity
+    recipient_tracking_links = []
+    if current_user.is_authenticated and current_user.id == order.user_id and order.payment_status == "PAID":
+        if order.bulk_destinations:
+            recipient_tracking_links = [gift_tracking_url(order, index) for index in range(len(order.bulk_destinations))]
+        elif order.gift_details:
+            recipient_tracking_links = [gift_tracking_url(order)]
     return {
         "order": order,
-        "items": order.items.all(),
+        "items": items,
+        "offer_price_differences": offer_price_differences,
+        "recipient_tracking_links": recipient_tracking_links,
         "status_history": status_history,
         "tracking_steps": order.tracking_flow,
         "tracking_current_status": order.normalized_tracking_status,
         "can_cancel": order.can_cancel(),
         "can_modify": order.can_modify(),
+        "can_edit_cake_messages": order.can_edit_cake_messages(),
+        "message_max_length": min(120, current_app.config.get("CUSTOM_CAKE_MESSAGE_MAX_LENGTH", 60)),
         "can_change_addr": order.can_change_address(),
         "pending_payment_link": PaymentLink.query.filter_by(
             user_id=order.user_id,
@@ -269,18 +303,20 @@ def validate_preorder_requirements(cart_items, scheduled_for):
             )
 
 
-def has_delivered_product_order(user_id, product_id):
+def delivered_review_items(user_id, product_id):
     return (
-        db.session.query(Order.id)
-        .join(OrderItem, OrderItem.order_id == Order.id)
+        OrderItem.query.join(Order)
         .filter(
             Order.user_id == user_id,
-            Order.status == "DELIVERED",
+            Order.status.in_(("DELIVERED", "PICKED_UP", "SERVED", "COMPLETED")),
             OrderItem.product_id == product_id,
         )
-        .first()
-        is not None
+        .order_by(Order.placed_at.desc(), OrderItem.id.desc())
     )
+
+
+def has_delivered_product_order(user_id, product_id):
+    return delivered_review_items(user_id, product_id).first() is not None
 
 
 def resolve_product_variant(product, variant_id=None):
@@ -292,15 +328,26 @@ def resolve_product_variant(product, variant_id=None):
     return product.variants.order_by(ProductVariant.id.asc()).first()
 
 
-def serialize_cart_line(product, variant, quantity, cart_id=None, is_guest=False):
-    price = get_container().pricing_service.resolve_product_price(product, variant)[
-        "price"
-    ]
-    max_qty = (
-        variant.stock
-        if variant and variant.stock and variant.stock > 0
-        else max(int(quantity or 1), 1)
-    )
+def serialize_cart_line(
+    product, variant, quantity, cart_id=None, is_guest=False, custom_design=None,
+    cake_messages=None, unavailable_choice=None, box_contents=None,
+):
+    components = celebration_service.box_components(box_contents) if box_contents else []
+    if components:
+        price = celebration_service.component_total(components)
+        max_qty = 1
+    elif custom_design is not None:
+        price = Decimal(str(custom_design.unit_price or 0))
+        max_qty = max(int(quantity or 1), 1)
+    else:
+        price = get_container().pricing_service.resolve_product_price(product, variant)[
+            "price"
+        ]
+        max_qty = (
+            variant.stock
+            if variant and variant.stock and variant.stock > 0
+            else max(int(quantity or 1), 1)
+        )
     remove_url = url_for("customer.remove_from_cart", cart_id=cart_id or 0)
     if is_guest:
         remove_url = url_for(
@@ -314,6 +361,14 @@ def serialize_cart_line(product, variant, quantity, cart_id=None, is_guest=False
         "cart_id": cart_id,
         "product_id": product.id,
         "variant_id": variant.id if variant else None,
+        "custom_design_id": custom_design.id if custom_design else None,
+        "custom_design": custom_design,
+        "display_name": custom_design.summary().split(" — “", 1)[0] if custom_design else None,
+        "cake_messages": celebration_service.cake_messages(
+            cake_messages, quantity, custom_design.message if custom_design else None
+        ) if custom_design or product.accepts_cake_message else None,
+        "unavailable_choice": unavailable_choice,
+        "box_components": components,
         "product": product,
         "variant": variant,
         "quantity": int(quantity or 1),
@@ -446,8 +501,13 @@ def load_guest_cart_lines():
             "variant_id": variant.id,
             "quantity": quantity,
         }
+        if product.accepts_cake_message and entry.get("cake_messages"):
+            normalized_entry["cake_messages"] = entry["cake_messages"][:quantity]
         normalized_entries.append(normalized_entry)
-        lines.append(serialize_cart_line(product, variant, quantity, is_guest=True))
+        lines.append(serialize_cart_line(
+            product, variant, quantity, is_guest=True,
+            cake_messages=normalized_entry.get("cake_messages"),
+        ))
         if normalized_entry != entry:
             changed = True
 
@@ -469,7 +529,14 @@ def get_cart_lines(user_id=None):
     for item in items:
         if not item.product:
             continue
-        variant = item.variant or resolve_product_variant(item.product, item.variant_id)
+        variant = item.variant
+        if not variant and not item.custom_design_id and not item.box_contents:
+            variant = resolve_product_variant(item.product, item.variant_id)
+        custom_design = (
+            item.custom_design
+            if item.custom_design_id
+            else None
+        )
         lines.append(
             serialize_cart_line(
                 product=item.product,
@@ -477,6 +544,10 @@ def get_cart_lines(user_id=None):
                 quantity=item.quantity,
                 cart_id=item.id,
                 is_guest=False,
+                custom_design=custom_design,
+                cake_messages=item.cake_messages,
+                unavailable_choice=item.unavailable_choice,
+                box_contents=item.box_contents,
             )
         )
     return lines
@@ -576,6 +647,8 @@ def update_guest_cart_item(product_id, variant_id, quantity):
             variant = resolve_product_variant(product, variant_id) if product else None
             available_stock = int(variant.stock or 0) if variant else quantity
             entry["quantity"] = min(quantity, max(available_stock, 1))
+            if entry.get("cake_messages"):
+                entry["cake_messages"] = entry["cake_messages"][:entry["quantity"]]
             guest_cart.append(entry)
 
     set_guest_cart(guest_cart)
@@ -601,6 +674,11 @@ def merge_guest_cart_into_user(user_id):
             variant_id=line["variant_id"],
         ).first()
         if existing:
+            if line["cake_messages"] is not None:
+                existing.cake_messages = (
+                    celebration_service.cake_messages(existing.cake_messages, existing.quantity)
+                    + line["cake_messages"]
+                )[:available_stock]
             existing.quantity = min(existing.quantity + quantity, available_stock)
         else:
             db.session.add(
@@ -609,6 +687,7 @@ def merge_guest_cart_into_user(user_id):
                     product_id=line["product_id"],
                     variant_id=line["variant_id"],
                     quantity=quantity,
+                    cake_messages=line["cake_messages"][:quantity] if line["cake_messages"] else None,
                 )
             )
         merged_items += quantity
@@ -740,22 +819,62 @@ def home():
         )
         enrich_products(featured)
         categories = Category.query.all()
+        best_sellers, has_sales = get_home_bestsellers(limit=8)
+        fresh_bakes = get_home_fresh_bakes(
+            limit=8, exclude_ids=[product.id for product in best_sellers]
+        )
+        for product in {p.id: p for p in featured + best_sellers}.values():
+            choices = product.variants.all()
+            priced = [(get_container().pricing_service.resolve_product_price(product, v)["price"], v)
+                      for v in choices if v.stock > 0]
+            product.card_price, product.card_variant = min(priced, key=lambda pair: pair[0]) if priced else (product.base_price, None)
+            product.multiple_sizes = len(choices) > 1
+        celebrations = get_home_celebrations(limit=6)
+        offers = get_home_offers(limit=3)
+        reviews = get_home_reviews(limit=3)
     except SQLAlchemyError:
         db.session.rollback()
         featured = []
         categories = []
+        best_sellers = []
+        has_sales = False
+        fresh_bakes = []
+        celebrations = []
+        offers = []
+        reviews = []
     occasions = ["Birthday", "Wedding", "Anniversary", "Baby Shower", "Corporate"]
     return render_template(
         "customer/home.html",
         featured=featured,
         categories=categories,
         occasions=occasions,
+        best_sellers=best_sellers,
+        has_sales=has_sales,
+        fresh_bakes=fresh_bakes,
+        celebrations=celebrations,
+        offers=offers,
+        reviews=reviews,
     )
 
 
 # ────────────────────────────────────────
 # PRODUCTS
 # ────────────────────────────────────────
+@customer_bp.get("/delivery-availability")
+def delivery_availability():
+    pin = request.args.get("pincode", "").strip()
+    if not re.fullmatch(r"[0-9]{6}", pin):
+        return jsonify(message="Enter a six-digit pincode."), 400
+    result = get_container().delivery_zone_service.check_serviceability(pincode=pin, coverage_only=True)
+    if result.serviceable:
+        message = "Delivery is available for this pincode."
+    elif result.rule_source == "unresolved_location":
+        message = "We need your exact address to confirm delivery for this pincode."
+    else:
+        message = "Delivery is currently unavailable for this pincode."
+    return jsonify(serviceable=result.serviceable, message=message, pickup_available=result.pickup_available)
+
+
 @customer_bp.route("/products")
 def products():
     q = request.args.get("q", "")
@@ -767,6 +886,36 @@ def products():
     sort = request.args.get("sort", "recommended")
     page, per_page = page_args(default_per_page=24, max_per_page=48)
 
+    needed_by = request.args.get("needed_by", "").strip()
+    lead_hours = None
+    if needed_by:
+        now = utcnow()
+        lead_hours = -1
+        try:
+            target = date.fromisoformat(needed_by)
+        except ValueError:
+            target = None
+        if target and target >= now.date():
+            container = get_container()
+            slots = container.slot_service
+            schedule = container.delivery_schedule_service
+            branch = current_app.config.get("DEFAULT_BRANCH_ID")
+            zone = container.delivery_zone_service
+            pickup_enabled, delivery_enabled = zone.fulfillment_enabled(branch)
+            starts = []
+            if pickup_enabled:
+                starts.extend(slots.scheduled_datetime_for_selection(target, label)
+                              for label in slots.get_available_slots(target, now=now))
+            if delivery_enabled and not schedule.is_closed(branch, target):
+                if schedule.has_configured_slots(branch):
+                    starts.extend(datetime.combine(target, slot.start_time)
+                                  for slot in schedule.available_slots(branch, target, now=now))
+                else:
+                    starts.extend(slots.scheduled_datetime_for_selection(target, label)
+                                  for label in slots.get_available_slots(target, now=now, lead_minutes=0))
+            if starts:
+                lead_hours = (max(starts) - now).total_seconds() / 3600
+
     pagination = get_customer_products_page(
         {
             "q": q,
@@ -775,6 +924,7 @@ def products():
             "min_price": min_price,
             "max_price": max_price,
             "occasion": occasion,
+            "lead_hours": lead_hours,
             "sort": sort,
             "customer_id": current_user.id if current_user.is_authenticated else None,
         },
@@ -876,7 +1026,7 @@ def table_menu(token):
 
 @customer_bp.route("/product/<int:product_id>")
 def product_detail(product_id):
-    product = db.get_or_404(Product, product_id)
+    product = Product.query.filter_by(id=product_id, is_active=True).first_or_404()
     if current_user.is_authenticated:
         try:
             container = get_container()
@@ -898,8 +1048,11 @@ def product_detail(product_id):
         except SQLAlchemyError:
             db.session.rollback()
     enrich_products([product])
-    variants = product.variants.all()
-    reviews = product.reviews.order_by(Review.created_at.desc()).all()
+    variants = product.variants.order_by((ProductVariant.stock > 0).desc(), ProductVariant.price, ProductVariant.id).all()
+    photos_only = request.args.get("photos") == "1"
+    review_query = product.reviews.order_by(Review.created_at.desc())
+    reviews = (review_query.filter(Review.photo_url.isnot(None)) if photos_only else review_query).all()
+    review_sizes = []
     in_wish = False
     can_review_product = False
     current_review = None
@@ -915,9 +1068,13 @@ def product_detail(product_id):
                 product_id=product_id,
                 user_id=current_user.id,
             ).first()
-            can_review_product = has_delivered_product_order(
-                current_user.id, product_id
-            )
+            purchases = delivered_review_items(current_user.id, product_id).all()
+            can_review_product = bool(purchases)
+            seen_sizes = set()
+            for purchase in purchases:
+                if purchase.ordered_size and purchase.ordered_size not in seen_sizes:
+                    review_sizes.append(purchase)
+                    seen_sizes.add(purchase.ordered_size)
 
     # ML Recommendations & Related
     related = []
@@ -927,7 +1084,7 @@ def product_detail(product_id):
     if rec_ids:
         # Maintain ML ordering
         unsorted_related = Product.query.filter(
-            Product.id.in_(rec_ids), Product.is_active == True
+            Product.id.in_(rec_ids), Product.id != product_id, Product.is_active == True, Product.variants.any(ProductVariant.stock > 0)
         ).all()
         related = sorted(unsorted_related, key=lambda x: rec_ids.index(x.id))
 
@@ -938,6 +1095,7 @@ def product_detail(product_id):
             Product.query.filter(
                 Product.category_id == product.category_id,
                 Product.id != product.id,
+                Product.variants.any(ProductVariant.stock > 0),
                 Product.id.notin_([r.id for r in related] + [0]),
                 Product.is_active == True,
             )
@@ -947,6 +1105,10 @@ def product_detail(product_id):
         )
         related.extend(fallback)
 
+    if len(related) < 4:
+        related.extend(Product.query.filter(Product.is_active.is_(True),
+            Product.id.notin_([product.id] + [r.id for r in related]),
+            Product.variants.any(ProductVariant.stock > 0)).limit(4 - len(related)).all())
     enrich_products(related)
 
     return render_template(
@@ -954,6 +1116,8 @@ def product_detail(product_id):
         product=product,
         variants=variants,
         reviews=reviews,
+        photos_only=photos_only,
+        review_sizes=review_sizes,
         in_wish=in_wish,
         related=related,
         preparation_steps=split_preparation_steps(product.preparation),
@@ -965,6 +1129,63 @@ def product_detail(product_id):
 # ────────────────────────────────────────
 # CART
 # ────────────────────────────────────────
+@customer_bp.post("/product/<int:product_id>/notify")
+@login_required
+def request_restock(product_id):
+    from models.product import RestockRequest
+    from sqlalchemy.exc import IntegrityError
+    variant = ProductVariant.query.filter_by(product_id=product_id, id=request.form.get("variant_id", type=int)).first_or_404()
+    if not variant.product.is_active:
+        abort(404)
+    if variant.stock > 0:
+        flash("This size is available now.", "info")
+    else:
+        key = (current_user.id, variant.id)
+        if not db.session.get(RestockRequest, key):
+            db.session.add(RestockRequest(user_id=current_user.id, variant_id=variant.id))
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+                if not db.session.get(RestockRequest, key):
+                    raise
+        flash(f"We’ll notify you in your account when {variant.name} is available.", "success")
+    return redirect(url_for("customer.product_detail", product_id=product_id))
+
+
+@customer_bp.post("/cart/preferences")
+def cart_preferences():
+    if "offer" in request.form:
+        code = request.form["offer"].strip().upper()
+        if code and Coupon.query.filter_by(code=code).first():
+            session["cart_offer"] = code
+        else:
+            session.pop("cart_offer", None)
+    method = request.form.get("method")
+    if method == "PICKUP" and not get_container().delivery_zone_service.fulfillment_enabled()[0]:
+        flash("Store pickup is currently unavailable.", "warning")
+    elif method in {"PICKUP", "DELIVERY"}:
+        session["cart_method"] = method
+    return redirect(url_for("customer.cart"))
+
+
+def cart_estimate(subtotal, delivery_charge):
+    method = "DINE_IN" if current_table_menu_context() else session.get("cart_method", "DELIVERY")
+    pickup_enabled, _ = get_container().delivery_zone_service.fulfillment_enabled()
+    if method == "PICKUP" and not pickup_enabled:
+        session.pop("cart_method", None)
+        method = "DELIVERY"
+    fee = delivery_charge if method == "DELIVERY" else Decimal("0")
+    code = session.get("cart_offer", "")
+    offer = get_container().payment_service.validate_coupon(code, subtotal, user=current_user) if code else {}
+    if code and current_user.is_authenticated:
+        restriction = get_container().customer_risk_service.promotion_error(current_user)
+        if restriction:
+            offer = {"valid": False, "message": str(restriction)}
+    saving = min(subtotal, Decimal(str(offer.get("discount", 0))))
+    return dict(method=method, pickup_enabled=pickup_enabled, offer=offer, saving=saving, charge=fee, total=subtotal - saving + fee)
+
+
 @customer_bp.route("/cart")
 def cart():
     items = get_cart_lines(current_user.id if current_user.is_authenticated else None)
@@ -972,6 +1193,7 @@ def cart():
     free_delivery = compute_free_delivery_context(subtotal, has_items=bool(items))
     return render_template(
         "customer/cart.html",
+        estimate=cart_estimate(subtotal, free_delivery["delivery_charge"]),
         items=items,
         subtotal=subtotal,
         total_quantity=total_quantity,
@@ -981,7 +1203,69 @@ def cart():
         amount_to_free_delivery=free_delivery["amount_to_free_delivery"],
         free_delivery_unlocked=free_delivery["free_delivery_unlocked"],
         free_delivery_progress=free_delivery["free_delivery_progress"],
+        alternative_options=storefront_alternatives() if current_user.is_authenticated else [],
+        message_max_length=min(120, current_app.config.get("CUSTOM_CAKE_MESSAGE_MAX_LENGTH", 60)),
     )
+
+
+def storefront_alternatives():
+    return (
+        ProductVariant.query.join(Product)
+        .filter(Product.is_active.is_(True), ProductVariant.stock > 0)
+        .order_by(Product.name, ProductVariant.name, ProductVariant.id)
+        .all()
+    )
+
+
+@customer_bp.post("/cart/cake-messages")
+def save_cart_cake_messages():
+    editing_checkout = request.form.get("return_to") == "checkout" and current_user.is_authenticated
+    try:
+        if current_user.is_authenticated:
+            item = Cart.query.filter_by(
+                id=request.form.get("cart_id", type=int), user_id=current_user.id
+            ).with_for_update().first_or_404()
+            if not (item.custom_design_id or item.product.accepts_cake_message):
+                abort(400)
+            item.cake_messages = celebration_service.submitted_cake_messages(request.form, item.quantity)
+            messages = item.cake_messages
+            db.session.commit()
+        else:
+            load_guest_cart_lines()
+            entries = session.get("guest_cart", [])
+            variant_id = request.form.get("variant_id", type=int)
+            entry = next((row for row in entries if row["variant_id"] == variant_id), None)
+            if not entry or not db.session.get(Product, entry["product_id"]).accepts_cake_message:
+                abort(404)
+            entry["cake_messages"] = celebration_service.submitted_cake_messages(
+                request.form, entry["quantity"]
+            )
+            set_guest_cart(entries)
+            messages = entry["cake_messages"]
+        if wants_json_response():
+            return jsonify(ok=True, messages=messages)
+        flash("Cake messages saved.", "success")
+    except ValidationError as exc:
+        if wants_json_response():
+            return jsonify(ok=False, message=str(exc)), 400
+        flash(str(exc), "warning")
+    return redirect(url_for("customer.checkout" if editing_checkout else "customer.cart"))
+
+
+@customer_bp.post("/cart/<int:cart_id>/unavailable-choice")
+@login_required
+def save_cart_unavailable_choice(cart_id):
+    item = Cart.query.filter_by(id=cart_id, user_id=current_user.id).with_for_update().first_or_404()
+    try:
+        item.unavailable_choice = celebration_service.unavailable_choice(
+            request.form, original_variant_id=item.variant_id, quantity=item.quantity,
+            branch_id=current_app.config.get("DEFAULT_BRANCH_ID"),
+        )
+        db.session.commit()
+        flash("Your instruction has been saved for this item.", "success")
+    except ValidationError as exc:
+        flash(str(exc), "warning")
+    return redirect(url_for("customer.cart"))
 
 
 @customer_bp.route("/gift-cards", methods=["GET", "POST"])
@@ -1054,7 +1338,7 @@ def add_to_cart():
     variant_id = request.form.get("variant_id", type=int)
     quantity = max(request.form.get("quantity", 1, type=int) or 1, 1)
 
-    product = db.get_or_404(Product, product_id)
+    product = Product.query.filter_by(id=product_id, is_active=True).first_or_404()
     variant = resolve_product_variant(product, variant_id)
 
     if not variant or variant.stock < quantity:
@@ -1117,9 +1401,11 @@ def update_cart():
         if quantity < 1:
             db.session.delete(item)
         else:
-            item.quantity = min(
-                quantity, item.variant.stock if item.variant else quantity
-            )
+            if item.custom_design_id or item.box_contents:
+                quantity = item.quantity
+            item.quantity = min(quantity, max(int(item.variant.stock or 0), 1)) if item.variant else quantity
+            if item.cake_messages is not None:
+                item.cake_messages = item.cake_messages[:item.quantity]
         db.session.commit()
         if quantity >= 1:
             variant = item.variant or resolve_product_variant(
@@ -1131,6 +1417,9 @@ def update_cart():
                 quantity=item.quantity,
                 cart_id=item.id,
                 is_guest=False,
+                custom_design=item.custom_design,
+                cake_messages=item.cake_messages,
+                box_contents=item.box_contents,
             )
         summary_user_id = current_user.id
     else:
@@ -1152,13 +1441,16 @@ def update_cart():
         lines = get_cart_lines(summary_user_id)
         subtotal, total_quantity = calculate_cart_totals(lines)
         free_delivery = compute_free_delivery_context(subtotal, has_items=bool(lines))
+        estimate = cart_estimate(subtotal, free_delivery["delivery_charge"])
         payload = {
+            "offer_message": estimate["offer"].get("message", ""),
+            "offer_saving": float(estimate["saving"]),
             "ok": True,
             "count": total_quantity,
             "line_count": len(lines),
             "subtotal": float(subtotal),
-            "delivery_charge": float(free_delivery["delivery_charge"]),
-            "grand_total": float(subtotal + free_delivery["delivery_charge"]),
+            "delivery_charge": float(estimate["charge"]),
+            "grand_total": float(estimate["total"]),
             "empty": len(lines) == 0,
             "delivery_threshold": float(free_delivery["delivery_threshold"]),
             "amount_to_free_delivery": float(free_delivery["amount_to_free_delivery"]),
@@ -1170,6 +1462,7 @@ def update_cart():
                 "quantity": updated_line["quantity"],
                 "line_total": float(updated_line["line_total"]),
                 "max_qty": int(updated_line["max_qty"]),
+                "cake_messages": updated_line["cake_messages"],
             }
         return jsonify(payload)
 
@@ -1221,6 +1514,292 @@ def toggle_wishlist(product_id):
 
 
 # ────────────────────────────────────────
+# CUSTOM CAKE DESIGNER
+# ────────────────────────────────────────
+def ensure_custom_cake_product():
+    """Return (creating if needed) the hidden product that anchors custom cakes.
+
+    Custom cakes are not stock products, so a single inactive product row is
+    reused so cart/order lines keep a valid ``product_id``.
+    """
+    name = current_app.config.get(
+        "CUSTOM_CAKE_PRODUCT_NAME", "Custom Cake (Designed)"
+    )
+    product = Product.query.filter_by(name=name).first()
+    if product is None:
+        category = Category.query.filter_by(name="Cakes").first()
+        product = Product(
+            name=name,
+            description="A cake configured by the customer with the Cake Designer.",
+            base_price=Decimal("0"),
+            is_active=False,
+            is_featured=False,
+            category_id=category.id if category else None,
+        )
+        db.session.add(product)
+        db.session.flush()
+    return product
+
+
+@customer_bp.route("/custom-cake")
+def custom_cake():
+    draft = None
+    draft_quote = None
+    draft_error = None
+    drafts = []
+    saved_designs = []
+    if current_user.is_authenticated:
+        drafts = CakeDesign.query.filter_by(
+            user_id=current_user.id, status="SAVED"
+        ).order_by(CakeDesign.id.desc()).all()
+        if "draft" in request.args:
+            draft = CakeDesign.query.filter_by(
+                id=request.args.get("draft", type=int), user_id=current_user.id, status="SAVED",
+            ).first_or_404()
+        for saved in drafts:
+            quote, error = preview_cake_design(saved)
+            saved_designs.append({"draft": saved, "quote": quote, "error": error})
+            if draft and saved.id == draft.id:
+                draft_quote, draft_error = quote, error
+    max_lead = int(current_app.config.get("CUSTOM_CAKE_MAX_LEAD_DAYS", 30))
+    return render_template(
+        "customer/custom_cake.html",
+        options=cake_design_service.get_options(),
+        draft=draft,
+        saved_designs=saved_designs,
+        draft_quote=draft_quote,
+        draft_error=draft_error,
+        earliest_date=cake_design_service.earliest_date(),
+        max_date=date.today() + timedelta(days=max_lead),
+        message_max_length=current_app.config.get(
+            "CUSTOM_CAKE_MESSAGE_MAX_LENGTH", 60
+        ),
+    )
+
+
+@customer_bp.route("/custom-cake/add", methods=["POST"])
+@login_required
+def add_custom_cake():
+    try:
+        fields = cake_design_service.resolve_design(request.form)
+    except ValidationError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("customer.custom_cake"))
+
+    try:
+        product = ensure_custom_cake_product()
+        design = CakeDesign(user_id=current_user.id, status="DRAFT", **fields)
+        db.session.add(design)
+        db.session.flush()
+        db.session.add(Cart(
+            user_id=current_user.id,
+            product_id=product.id,
+            custom_design_id=design.id,
+            quantity=1,
+            cake_messages=[design.message or ""],
+        ))
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        flash("Sorry, we could not save that cake design. Please try again.", "danger")
+        return redirect(url_for("customer.custom_cake"))
+
+    flash("Your custom cake has been added to the bag.", "success")
+    return redirect(url_for("customer.cart"))
+
+
+def design_form_values(design):
+    return {
+        "size": design.size_key,
+        "flavour": design.flavour_key,
+        "frosting": design.frosting_key,
+        "design": design.design_key,
+        "eggless": design.eggless,
+        "message": design.message,
+        "required_date": design.required_date,
+    }
+
+
+def preview_cake_design(design):
+    values = design_form_values(design)
+    try:
+        return cake_design_service.resolve_design(values), None
+    except ValidationError as exc:
+        values["required_date"] = cake_design_service.earliest_date()
+        try:
+            return cake_design_service.resolve_design(values), str(exc)
+        except ValidationError:
+            return None, str(exc)
+
+
+@customer_bp.post("/custom-cake/drafts")
+@login_required
+def save_cake_draft():
+    draft_id = request.form.get("draft_id", type=int)
+    draft = (
+        CakeDesign.query.filter_by(
+            id=draft_id, user_id=current_user.id, status="SAVED"
+        ).first_or_404()
+        if draft_id else CakeDesign(user_id=current_user.id, status="SAVED")
+    )
+    try:
+        fields = cake_design_service.resolve_design(request.form)
+    except ValidationError as exc:
+        flash(str(exc), "warning")
+        return redirect(url_for("customer.custom_cake", draft=draft_id))
+
+    for key, value in fields.items():
+        setattr(draft, key, value)
+    db.session.add(draft)
+    db.session.commit()
+    flash("Cake design saved.", "success")
+    return redirect(url_for("customer.custom_cake", draft=draft.id))
+
+
+@customer_bp.post("/custom-cake/drafts/<int:draft_id>/share")
+@login_required
+def share_cake_draft(draft_id):
+    draft = CakeDesign.query.filter_by(
+        id=draft_id, user_id=current_user.id, status="SAVED"
+    ).with_for_update().first_or_404()
+    if not draft.share_token:
+        draft.share_token = secrets.token_urlsafe(32)
+        db.session.commit()
+    if wants_json_response():
+        return jsonify(ok=True, url=url_for("customer.shared_cake_draft", token=draft.share_token, _external=True))
+    return redirect(url_for("customer.custom_cake", draft=draft.id))
+
+
+@customer_bp.get("/custom-cake/shared/<token>")
+def shared_cake_draft(token):
+    draft = CakeDesign.query.filter_by(share_token=token, status="SAVED").first_or_404()
+    quote, availability_error = preview_cake_design(draft)
+    return render_template(
+        "customer/shared_cake_design.html", draft=draft, quote=quote,
+        availability_error=availability_error,
+    )
+
+
+@customer_bp.route("/celebration-box", methods=["GET", "POST"])
+def celebration_box():
+    options = celebration_service.box_options()
+    option_prices = [
+        (variant, get_container().pricing_service.resolve_product_price(variant.product, variant)["price"])
+        for variant in options
+    ]
+    prefilled_contents = {}
+    prefilled_size = 6
+    missing_flavours = []
+    previous_order_id = request.args.get("reorder", type=int)
+    group = request.args.get("box")
+    if previous_order_id and group and current_user.is_authenticated:
+        previous = Order.query.filter_by(id=previous_order_id, user_id=current_user.id).first_or_404()
+        rows = previous.items.filter_by(box_group=group).all()
+        if not rows:
+            abort(404)
+        prefilled_size = sum(row.quantity for row in rows)
+        options_by_id = {variant.id: variant for variant in options}
+        for row in rows:
+            variant = options_by_id.get(row.variant_id)
+            if row.shortage_refunded or not variant or variant.stock < row.quantity:
+                missing_flavours.append(row.product_name)
+            else:
+                key = str(variant.id)
+                available = max(0, variant.stock - prefilled_contents.get(key, 0))
+                prefilled_contents[key] = prefilled_contents.get(key, 0) + min(available, row.quantity)
+                if available < row.quantity:
+                    missing_flavours.append(row.product_name)
+    if request.method == "POST":
+        if not current_user.is_authenticated:
+            return redirect(url_for("auth.login", next=url_for("customer.celebration_box")))
+        size = request.form.get("box_size", type=int)
+        contents = {}
+        valid = True
+        for variant in options:
+            quantity = request.form.get(f"quantity_{variant.id}", 0, type=int)
+            if quantity < 0 or quantity > variant.stock:
+                valid = False
+            if quantity > 0:
+                contents[str(variant.id)] = quantity
+        if not valid or size not in {6, 12} or sum(contents.values()) != size:
+            flash("Fill all 6 or 12 spaces using the available flavours.", "warning")
+        else:
+            name = "Celebration Box"
+            product = Product.query.filter_by(name=name, is_active=False).first()
+            if product is None:
+                product = Product(name=name, base_price=0, is_active=False)
+                db.session.add(product)
+                db.session.flush()
+            db.session.add(Cart(
+                user_id=current_user.id, product_id=product.id, quantity=1, box_contents=contents,
+            ))
+            db.session.commit()
+            flash("Celebration box added to your cart.", "success")
+            return redirect(url_for("customer.cart"))
+    return render_template(
+        "customer/celebration_box.html", option_prices=option_prices, prefilled_size=prefilled_size,
+        prefilled_contents=prefilled_contents, missing_flavours=missing_flavours,
+    )
+
+
+def prepare_checkout_lines(cart_items):
+    order_service = get_container().order_service
+    lines = []
+    display = []
+    box_number = 0
+    for item in cart_items:
+        cart_line = serialize_cart_line(
+            item.product, item.variant, item.quantity, cart_id=item.id,
+            custom_design=item.custom_design, cake_messages=item.cake_messages,
+            unavailable_choice=item.unavailable_choice, box_contents=item.box_contents,
+        )
+        if item.box_contents:
+            box_number += 1
+            for component in cart_line["box_components"]:
+                variant = component["variant"]
+                if not variant or not variant.product.pastry_box_flavour:
+                    raise ValidationError("A celebration box flavour is unavailable. Please rebuild your box.")
+                line = order_service.build_line_from_variant(variant, component["quantity"], component["price"])
+                line.box_group = str(box_number)
+                line.unavailable_choice = item.unavailable_choice
+                lines.append(line)
+        else:
+            design = item.custom_design
+            if design:
+                quote, error = preview_cake_design(design)
+                if error:
+                    raise ValidationError(f"Custom cake: {error}")
+                cart_line["price"] = quote["unit_price"]
+                cart_line["line_total"] = quote["unit_price"] * item.quantity
+            line = order_service.build_line_from_cart_item(
+                item, unit_price=cart_line["price"], custom_design_id=design.id if design else None,
+                design_summary=cart_line["display_name"],
+            )
+            line.cake_messages = cart_line["cake_messages"]
+            lines.append(line)
+        display.append(cart_line)
+    return lines, display
+
+
+def gift_checkout_details(form):
+    name = (form.get("gift_recipient_name") or "").strip()
+    email = (form.get("gift_recipient_email") or "").strip()
+    note = (form.get("gift_note") or "").strip()
+    if not name or len(name) > 120:
+        raise ValidationError("Enter the gift recipient’s name.")
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 254:
+        raise ValidationError("Enter a valid email for the gift delivery update.")
+    if len(note) > 500:
+        raise ValidationError("The gift note can be up to 500 characters.")
+    address_limits = {"address_line1": 255, "address_line2": 255, "city": 100, "phone": 20}
+    if any(len(form.get(field) or "") > limit for field, limit in address_limits.items()):
+        raise ValidationError("Shorten the gift address or phone number and try again.")
+    if not 10 <= len(re.sub(r"[^0-9]", "", form.get("phone") or "")) <= 15:
+        raise ValidationError("Enter a valid phone number for the gift recipient.")
+    return {"name": name, "email": email, "note": note}
+
+
+# ────────────────────────────────────────
 # CHECKOUT & ORDERS
 # ────────────────────────────────────────
 @customer_bp.route("/checkout", methods=["GET", "POST"])
@@ -1247,13 +1826,14 @@ def checkout():
             flash(str(exc), "danger")
             return redirect(url_for("customer.checkout"))
 
-    subtotal = sum(
-        get_container().pricing_service.resolve_product_price(i.product, i.variant)[
-            "price"
-        ]
-        * i.quantity
-        for i in cart_items
-    )
+    try:
+        lines, checkout_lines = prepare_checkout_lines(cart_items)
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+        return redirect(url_for("customer.cart"))
+
+    subtotal, _ = calculate_cart_totals(checkout_lines)
 
     # Apply membership discount
     discount = Decimal("0")
@@ -1284,7 +1864,14 @@ def checkout():
     total = subtotal - discount + gst_amount + delivery_charge
 
     slot_service = get_container().slot_service
+    schedule_service = get_container().delivery_schedule_service
     time_slots = current_app.config["TIME_SLOTS"]
+    schedule_branch_id = current_app.config.get("DEFAULT_BRANCH_ID")
+    delivery_time_slots = time_slots
+    if schedule_service.has_configured_slots(schedule_branch_id):
+        configured_slots = [slot.label for slot in schedule_service.slots(schedule_branch_id)]
+        if configured_slots:
+            delivery_time_slots = configured_slots
     pickup_available_slots = slot_service.get_available_slots(utcnow().date())
     pickup_opening_time, pickup_closing_time = slot_service.business_hours_range()
     saved_addresses = get_saved_addresses_for_user(current_user.id)
@@ -1298,7 +1885,7 @@ def checkout():
     )
     dine_in_context = current_table_menu_context()
     selected_address_id = default_saved_address.id if default_saved_address else None
-    fulfillment_type = "DINE_IN" if dine_in_context else "DELIVERY"
+    fulfillment_type = "DINE_IN" if dine_in_context else session.get("cart_method", "DELIVERY")
     if dine_in_context:
         delivery_charge = Decimal("0")
         total = subtotal - discount + gst_amount
@@ -1321,6 +1908,96 @@ def checkout():
         }
     )
 
+    def render_checkout(error=None, field=None, suggestions=()):
+        recovery = None
+        if error:
+            values = {
+                key: [value[:2000] for value in request.form.getlist(key)]
+                for key in request.form
+                if key not in {"csrf_token", "gift_card_code"}
+            }
+            recovery = {"error": error, "field": field, "suggestions": suggestions, "values": values}
+            if request.form.get("is_gift"):
+                values["selected_address_id"] = [""]
+            page = render_checkout_page(recovery)
+            db.session.rollback()
+            return page, 422, {"Cache-Control": "private, no-store"}
+        return render_checkout_page()
+
+    def render_checkout_page(recovery=None):
+        return render_template(
+            "customer/checkout.html",
+            checkout_recovery=recovery,
+            cart_items=checkout_lines,
+            message_max_length=min(120, current_app.config.get("CUSTOM_CAKE_MESSAGE_MAX_LENGTH", 60)),
+            subtotal=subtotal,
+            discount=discount,
+            delivery_charge=delivery_charge,
+            gst_rate=gst_rate,
+            gst_amount=gst_amount,
+            taxable_amount=taxable_amount,
+            total=total,
+            time_slots=time_slots,
+            delivery_time_slots=delivery_time_slots,
+            pickup_available_slots=pickup_available_slots,
+            pickup_opening_time=pickup_opening_time.strftime("%H:%M"),
+            pickup_closing_time=pickup_closing_time.strftime("%H:%M"),
+            pickup_buffer_minutes=current_app.config.get("PICKUP_BUFFER_MINUTES", 20),
+            has_subscription=bool(sub),
+            saved_addresses=saved_addresses,
+            selected_address_id=selected_address_id,
+            fulfillment_type=fulfillment_type,
+            checkout_address=checkout_address,
+            loyalty_balance=loyalty_balance,
+            loyalty_preview=loyalty_preview,
+            loyalty_rules=loyalty_rules,
+            delivery_threshold=delivery_threshold,
+            delivery_fee=delivery_fee,
+            amount_to_free_delivery=free_delivery["amount_to_free_delivery"],
+            free_delivery_unlocked=free_delivery["free_delivery_unlocked"],
+            free_delivery_progress=free_delivery["free_delivery_progress"],
+            earliest_pickup_date=utcnow().date().isoformat(),
+            earliest_delivery_date=utcnow().date().isoformat(),
+            checkout_addons=checkout_addons,
+            dine_in_context=dine_in_context,
+        )
+
+    def next_checkout_slots(day, *, pickup=False):
+        today = utcnow().date()
+        custom_dates = [row.custom_design.required_date for row in cart_items if row.custom_design]
+        max_notice = max((
+            max(1, line.product.minimum_notice_hours or 24)
+            for line in lines if line.product and line.product.preorder_required
+        ), default=0)
+        first_date = max(day, (utcnow() + timedelta(hours=max_notice)).date(), *custom_dates)
+        configured = not pickup and schedule_service.has_configured_slots(schedule_branch_id)
+        for offset in range(8):
+            candidate = max(today, first_date) + timedelta(days=offset)
+            if configured:
+                slots = [
+                    (slot.label, datetime.combine(candidate, slot.start_time))
+                    for slot in schedule_service.available_slots(schedule_branch_id, candidate)
+                    if not schedule_service.slot_is_full(
+                        schedule_branch_id, slot, candidate, workload=schedule_service.production_workload(lines),
+                    )
+                ]
+            else:
+                labels = slot_service.get_available_slots(candidate, lead_minutes=None if pickup else 0)
+                slots = [
+                    (label, slot_service.scheduled_datetime_for_selection(candidate, selected_slot=label))
+                    for label in labels
+                ]
+            eligible = []
+            for label, moment in slots:
+                try:
+                    validate_preorder_requirements(lines, moment)
+                except ValueError:
+                    continue
+                eligible.append({"date": candidate.isoformat(), "slot": label, "pickup": pickup})
+            if eligible:
+                return eligible[:3]
+        return []
+
     if request.method == "POST":
         fulfillment_type = (
             (request.form.get("fulfillment_type") or "DELIVERY").strip().upper()
@@ -1335,6 +2012,24 @@ def checkout():
             if not dine_in_context:
                 flash("Please scan the table QR code again before dine-in checkout.", "danger")
                 return redirect(url_for("customer.cart"))
+
+        gift_details = None
+        if request.form.get("is_gift"):
+            try:
+                if fulfillment_type != "DELIVERY":
+                    raise ValidationError("Select delivery for a gift order.")
+                if request.form.get("payment_method") not in {"UPI", "CARD"}:
+                    raise ValidationError("Select an online payment method for a gift order.")
+                gift_details = gift_checkout_details(request.form)
+            except ValidationError as exc:
+                message = str(exc)
+                field = (
+                    "gift_recipient_email" if "email" in message else
+                    "gift_note" if "note" in message else
+                    "phone" if "phone" in message else
+                    "payment_method" if "payment" in message else "gift_recipient_name"
+                )
+                return render_checkout(message, field)
 
         coupon_code = request.form.get("coupon_code", "").strip().upper()
         coupon_discount = Decimal("0")
@@ -1356,8 +2051,8 @@ def checkout():
         )
         checkout_address = extract_address_payload(
             request.form,
-            fallback_address=selected_saved_address,
-            default_phone=current_user.phone or "",
+            fallback_address=None if gift_details else selected_saved_address,
+            default_phone="" if gift_details else (current_user.phone or ""),
         )
         selected_time_slot = ""
         scheduled_for = None
@@ -1380,22 +2075,32 @@ def checkout():
                     delivery_date_raw, "%Y-%m-%d"
                 ).date()
             except ValueError:
-                flash("Please select a valid delivery date.", "danger")
-                return redirect(url_for("customer.checkout"))
+                return render_checkout("Please select a valid delivery date.", "delivery_date")
 
             try:
-                selected_time_slot = slot_service.validate_delivery_selection(
-                    delivery_target_date,
-                    request.form.get("time_slot", ""),
-                )
+                if schedule_service.has_configured_slots(default_branch_id):
+                    configured_slot = schedule_service.validate_delivery_slot(
+                        default_branch_id,
+                        delivery_target_date,
+                        request.form.get("time_slot", ""),
+                        workload=schedule_service.production_workload(lines),
+                    )
+                    selected_time_slot = configured_slot.label
+                    scheduled_for = datetime.combine(delivery_target_date, configured_slot.start_time)
+                else:
+                    selected_time_slot = slot_service.validate_delivery_selection(
+                        delivery_target_date,
+                        request.form.get("time_slot", ""),
+                    )
             except ValidationError as exc:
-                flash(str(exc), "danger")
-                return redirect(url_for("customer.checkout"))
+                return render_checkout(str(exc), "time_slot", next_checkout_slots(delivery_target_date))
 
             address_errors = validate_address_payload(checkout_address)
             if address_errors:
-                flash(address_errors[0], "danger")
-                return redirect(url_for("customer.checkout"))
+                error = address_errors[0]
+                missing_field = next((key for key in ("address_line1", "city", "pincode", "phone") if not checkout_address.get(key)), None)
+                field = missing_field or ("phone" if error.startswith("Phone") else "pincode")
+                return render_checkout(error, field)
 
             try:
                 serviceability_result = (
@@ -1405,11 +2110,13 @@ def checkout():
                         latitude=checkout_address.get("latitude"),
                         longitude=checkout_address.get("longitude"),
                         order_subtotal=subtotal,
+                        address_line1=checkout_address.get("address_line1"),
+                        address_line2=checkout_address.get("address_line2"),
+                        city=checkout_address.get("city"),
                     )
                 )
             except ValidationError as exc:
-                flash(str(exc), "danger")
-                return redirect(url_for("customer.checkout"))
+                return render_checkout(str(exc), "pincode")
             applied_delivery_charge = Decimal(
                 str(serviceability_result.delivery_fee or 0)
             ).quantize(Decimal("0.01"))
@@ -1417,10 +2124,10 @@ def checkout():
             order_contact_phone = (
                 checkout_address.get("phone") or current_user.phone or ""
             ).strip()
-            scheduled_for = slot_service.scheduled_datetime_for_selection(
-                delivery_target_date,
-                selected_slot=selected_time_slot,
-            )
+            if scheduled_for is None:
+                scheduled_for = slot_service.scheduled_datetime_for_selection(
+                    delivery_target_date, selected_slot=selected_time_slot,
+                )
         elif fulfillment_type == "PICKUP":
             pickup_date_raw = request.form.get("pickup_date", "").strip()
             custom_pickup_time = request.form.get("custom_pickup_time", "").strip()
@@ -1428,15 +2135,13 @@ def checkout():
                 request.form.get("pickup_phone") or current_user.phone or ""
             ).strip()
             if not pickup_phone:
-                flash("Please provide a phone number for pickup updates.", "danger")
-                return redirect(url_for("customer.checkout"))
+                return render_checkout("Please provide a phone number for pickup updates.", "pickup_phone")
             try:
                 delivery_target_date = datetime.strptime(
                     pickup_date_raw, "%Y-%m-%d"
                 ).date()
             except ValueError:
-                flash("Please choose a valid pickup date.", "danger")
-                return redirect(url_for("customer.checkout"))
+                return render_checkout("Please choose a valid pickup date.", "pickup_date")
 
             try:
                 selected_time_slot = slot_service.validate_pickup_selection(
@@ -1450,8 +2155,8 @@ def checkout():
                     custom_time=custom_pickup_time,
                 )
             except ValidationError as exc:
-                flash(str(exc), "danger")
-                return redirect(url_for("customer.checkout"))
+                field = "custom_pickup_time" if custom_pickup_time else "pickup_slot"
+                return render_checkout(str(exc), field, next_checkout_slots(delivery_target_date, pickup=True))
 
             order_contact_phone = pickup_phone
             applied_delivery_charge = Decimal("0")
@@ -1466,7 +2171,12 @@ def checkout():
             applied_delivery_charge = Decimal("0")
 
         try:
-            validate_preorder_requirements(cart_items, scheduled_for)
+            validate_preorder_requirements(lines, scheduled_for)
+            for item in cart_items:
+                if item.custom_design and (
+                    fulfillment_type == "DINE_IN" or delivery_target_date < item.custom_design.required_date
+                ):
+                    raise ValueError("Choose a fulfillment date on or after your custom cake’s required date.")
         except ValueError as exc:
             flash(str(exc), "danger")
             return redirect(url_for("customer.checkout"))
@@ -1494,6 +2204,7 @@ def checkout():
                     )
                 else:
                     coupon_discount = coupon.discount_value
+                coupon_discount = min(coupon_discount, subtotal - discount)
                 coupon.used_count += 1
             elif coupon_code:
                 flash(
@@ -1568,35 +2279,20 @@ def checkout():
         stock_update_variant_ids = []
         stock_update_material_ids = []
 
-        # Lock rows to prevent race conditions during checkout
-        for item in cart_items:
-            v = (
-                db.session.get(ProductVariant, item.variant_id, with_for_update=True)
-                if item.variant
-                else None
-            )
-            if item.variant and (not v or v.stock < item.quantity):
-                flash(f"Sorry, {item.product.name} is out of stock.", "danger")
-                db.session.rollback()
-                return redirect(url_for("customer.cart"))
+        if fulfillment_type in {"DELIVERY", "PICKUP"}:
+            try:
+                schedule_service.hold_window(default_branch_id, delivery_target_date, selected_time_slot, lines)
+            except ValidationError as exc:
+                pickup = fulfillment_type == "PICKUP"
+                field = "pickup_slot" if pickup else "time_slot"
+                return render_checkout(str(exc), field, next_checkout_slots(delivery_target_date, pickup=pickup))
 
         payment_link = None
         try:
             with db.session.begin_nested():
                 order_service = get_container().order_service
                 gift_card_service = get_container().gift_card_service
-                lines = [
-                    order_service.build_line_from_cart_item(
-                        item,
-                        unit_price=get_container().pricing_service.resolve_product_price(
-                            item.product,
-                            item.variant,
-                        )[
-                            "price"
-                        ],
-                    )
-                    for item in cart_items
-                ]
+                celebration_service.validate_stock(lines, default_branch_id)
                 store_details = current_app.config["STORE_DETAILS"]
                 if fulfillment_type in {"PICKUP", "DINE_IN"}:
                     address_line1 = store_details.get("address_line1", "")
@@ -1625,6 +2321,8 @@ def checkout():
                     ).quantize(Decimal("0.01"))
 
                 requested_payment_method = request.form.get("payment_method", "COD")
+                if requested_payment_method not in {"COD", "UPI", "CARD"}:
+                    raise ValidationError("Choose a valid payment method.")
                 payment_method = (
                     "GIFT_CARD"
                     if final_total == Decimal("0.00") and gift_card_code
@@ -1632,7 +2330,7 @@ def checkout():
                 )
                 payment_status = (
                     "PAID"
-                    if final_total == Decimal("0.00") and gift_card_code
+                    if final_total == Decimal("0.00") and (gift_card_code or gift_details)
                     else "PENDING"
                 )
 
@@ -1716,13 +2414,14 @@ def checkout():
                     ),
                     payment_method=payment_method,
                     payment_status=payment_status,
-                    status="PLACED",
+                    status="AWAITING_PAYMENT" if gift_details and payment_status != "PAID" else "PLACED",
                     channel="online",
                     source="WEB",
                     coupon_code=coupon_code if coupon_discount > 0 else None,
                     payment_reason="online_checkout",
                 )
                 order = creation.order
+                order.gift_details = gift_details
                 if fulfillment_type == "DINE_IN" and dine_in_context:
                     order.dining_table_id = dine_in_context["table"].id
                     order.table_session_id = dine_in_context["session"].id
@@ -1733,7 +2432,8 @@ def checkout():
                 stock_update_material_ids = creation.stock_update_material_ids
 
                 if risk_service.order_needs_manual_approval(current_user):
-                    order.status = "ON_HOLD"
+                    if order.status != "AWAITING_PAYMENT":
+                        order.status = "ON_HOLD"
                     order.mark_status_change()
                     db.session.add(
                         FraudAlert(
@@ -1794,7 +2494,7 @@ def checkout():
                 ):
                     payment_link = create_order_payment_link(order)
 
-                if request.form.get("save_address_for_future"):
+                if not gift_details and request.form.get("save_address_for_future"):
                     save_address_for_customer(
                         user_id=current_user.id,
                         payload=checkout_address,
@@ -1876,7 +2576,8 @@ def checkout():
 
         try:
             get_container().notification_engine.notify_order_event(order, "order_placed")
-            get_container().notification_engine.create_kitchen_alert(order)
+            if order.status not in {"AWAITING_PAYMENT", "ON_HOLD"}:
+                get_container().notification_engine.create_kitchen_alert(order)
             get_container().conversion_service.record_purchase_once(order)
             db.session.commit()
         except Exception:
@@ -1895,15 +2596,19 @@ def checkout():
             )
         try:
             send_order_placed_email(order)
+            if order.status == "PLACED":
+                send_gift_delivery_update(order, "PLACED")
             send_order_sms(order)
             send_order_whatsapp(order)
         except Exception:
             current_app.logger.exception(
                 "Failed to dispatch order placement notifications for %s", order.id
             )
+        session.pop("cart_offer", None)
         if payment_link:
             flash(
-                "Order created. Complete payment after the gateway is integrated using the payment page below.",
+                "Gift order created. Arrange payment with the bakery to confirm delivery."
+                if gift_details else "Order created. See the payment page for details.",
                 "info",
             )
             return redirect(
@@ -1913,39 +2618,7 @@ def checkout():
         flash(f"Order #{order.order_number} placed successfully!", "success")
         return redirect(url_for("customer.order_detail", order_id=order.id))
 
-    return render_template(
-        "customer/checkout.html",
-        cart_items=cart_items,
-        subtotal=subtotal,
-        discount=discount,
-        delivery_charge=delivery_charge,
-        gst_rate=gst_rate,
-        gst_amount=gst_amount,
-        taxable_amount=taxable_amount,
-        total=total,
-        time_slots=time_slots,
-        pickup_available_slots=pickup_available_slots,
-        pickup_opening_time=pickup_opening_time.strftime("%H:%M"),
-        pickup_closing_time=pickup_closing_time.strftime("%H:%M"),
-        pickup_buffer_minutes=current_app.config.get("PICKUP_BUFFER_MINUTES", 20),
-        has_subscription=bool(sub),
-        saved_addresses=saved_addresses,
-        selected_address_id=selected_address_id,
-        fulfillment_type=fulfillment_type,
-        checkout_address=checkout_address,
-        loyalty_balance=loyalty_balance,
-        loyalty_preview=loyalty_preview,
-        loyalty_rules=loyalty_rules,
-        delivery_threshold=delivery_threshold,
-        delivery_fee=delivery_fee,
-        amount_to_free_delivery=free_delivery["amount_to_free_delivery"],
-        free_delivery_unlocked=free_delivery["free_delivery_unlocked"],
-        free_delivery_progress=free_delivery["free_delivery_progress"],
-        earliest_pickup_date=utcnow().date().isoformat(),
-        earliest_delivery_date=utcnow().date().isoformat(),
-        checkout_addons=checkout_addons,
-        dine_in_context=dine_in_context,
-    )
+    return render_checkout()
 
 
 @customer_bp.route("/orders")
@@ -1970,6 +2643,99 @@ def order_history():
     )
 
 
+@customer_bp.post("/orders/<int:order_id>/items/<int:item_id>/feedback")
+@login_required
+def submit_order_item_feedback(order_id, item_id):
+    order = Order.query.filter_by(id=order_id, user_id=current_user.id).first_or_404()
+    item = order.items.filter_by(id=item_id).first_or_404()
+    answer = request.form.get("matched")
+    if order.status not in {"DELIVERED", "PICKED_UP", "SERVED", "COMPLETED"} or item.shortage_refunded or answer not in {"yes", "no"}:
+        abort(409)
+    item.description_matched = answer == "yes"
+    db.session.commit()
+    flash("Your feedback was saved.", "success")
+    return redirect(url_for("customer.order_detail", order_id=order.id, _anchor=f"item-{item.id}"))
+
+
+@customer_bp.route("/orders/<int:order_id>/reschedule", methods=["GET", "POST"])
+@login_required
+def reschedule_order(order_id):
+    order = Order.query.filter_by(id=order_id, user_id=current_user.id).populate_existing().with_for_update().first_or_404()
+    if order.fulfillment_type not in {"DELIVERY", "PICKUP"} or not order.can_edit_cake_messages():
+        abort(409)
+    container = get_container()
+    schedules = container.delivery_schedule_service
+    slots = container.slot_service
+    lines = [item for item in order.items.all() if not item.shortage_refunded]
+    configured = schedules.has_configured_slots(order.branch_id)
+    day = None
+    quote = None
+    options = []
+    error = None
+    raw_day = request.values.get("date", "")
+    try:
+        if raw_day:
+            day = date.fromisoformat(raw_day)
+            if day < utcnow().date():
+                raise ValidationError("Choose a future fulfillment date.")
+            options = [slot.label for slot in schedules.available_slots(order.branch_id, day)
+                       if not schedules.slot_is_full(order.branch_id, slot, day, workload=schedules.production_workload(lines), exclude_order_id=order.id)] if configured else slots.get_available_slots(day)
+        if request.method == "POST":
+            label = request.form.get("slot")
+            if not day or label not in options:
+                raise ValidationError("Choose an available window.")
+            if configured:
+                selected = schedules.validate_delivery_slot(order.branch_id, day, label, workload=schedules.production_workload(lines), exclude_order_id=order.id)
+                moment = datetime.combine(day, selected.start_time)
+            else:
+                moment = slots.scheduled_datetime_for_selection(day, selected_slot=label)
+            validate_preorder_requirements(lines, moment)
+            for item in lines:
+                if item.custom_design_id and day < db.session.get(CakeDesign, item.custom_design_id).required_date:
+                    raise ValidationError("Choose a date on or after your custom cake’s required date.")
+            new_fee = Decimal("0.00")
+            if order.fulfillment_type == "DELIVERY":
+                coverage = container.delivery_zone_service.validate_delivery(
+                    branch_id=order.branch_id, pincode=order.pincode, address_line1=order.address_line1,
+                    address_line2=order.address_line2, city=order.city, latitude=order.delivery_latitude,
+                    longitude=order.delivery_longitude, order_subtotal=order.subtotal,
+                )
+                new_fee = Decimal(str(coverage.delivery_fee or 0))
+            difference = new_fee - Decimal(str(order.delivery_charge or 0))
+            quote = {"slot": label, "fee": new_fee, "difference": difference}
+            if request.form.get("action") == "confirm":
+                if request.form.get("version", type=int) != order.version or request.form.get("fee") != str(new_fee):
+                    raise ValidationError("The order or fee changed. Review the updated window again.")
+                if difference and (order.payment_status != "PENDING" or order.gift_card_redemption_amount):
+                    raise ValidationError("Contact the bakery to arrange a fee adjustment for this payment.")
+                schedules.hold_window(order.branch_id, day, label, lines, exclude_order_id=order.id)
+                previous = f"{order.delivery_date} · {order.delivery_slot}"
+                order.delivery_date, order.delivery_slot = day, label
+                order.total += difference
+                order.delivery_charge = new_fee
+                if order.payment and order.payment_status == "PENDING":
+                    order.payment.amount = order.total
+                for link in order.payment_links.filter_by(purpose="ORDER", status="PENDING"):
+                    link.amount = order.total
+                order.mark_status_change()
+                container.order_service._record_status_history(
+                    order, order.status, order.status, actor_id=current_user.id, source="customer",
+                    customer_note=f"New window: {day} · {label}", internal_note=f"Previous window: {previous}",
+                )
+                if order.status != "AWAITING_PAYMENT":
+                    container.notification_engine.create_kitchen_alert(order, refresh=True)
+                db.session.commit()
+                emit_kds_refresh(order.branch_id)
+                flash("Your new fulfillment window is saved.", "success")
+                return redirect(url_for("customer.order_detail", order_id=order.id))
+    except (ValueError, ValidationError) as exc:
+        error = str(exc)
+    return render_template(
+        "customer/reschedule_order.html", order=order, day=raw_day, options=options,
+        quote=quote, error=error, earliest_date=utcnow().date().isoformat(),
+    )
+
+
 @customer_bp.route("/orders/<int:order_id>")
 @login_required
 def order_detail(order_id):
@@ -1987,6 +2753,110 @@ def order_detail(order_id):
             }
         )
     return render_template("customer/order_detail.html", **context)
+
+
+@customer_bp.post("/orders/<int:order_id>/items/<int:item_id>/cake-messages")
+@login_required
+def edit_order_cake_messages(order_id, item_id):
+    order = (
+        Order.query.filter_by(id=order_id, user_id=current_user.id)
+        .populate_existing().with_for_update().first_or_404()
+    )
+    item = order.items.filter_by(id=item_id).populate_existing().first_or_404()
+    try:
+        if item.shortage_refunded or item.displayed_cake_messages is None or not order.can_edit_cake_messages():
+            raise ValidationError("The kitchen can no longer accept cake message changes for this order.")
+        item.cake_messages = celebration_service.submitted_cake_messages(request.form, item.quantity)
+        item.cake_message_edited_at = utcnow()
+        order.mark_status_change()
+        if order.status not in {"AWAITING_PAYMENT", "ON_HOLD"}:
+            get_container().notification_engine.create_kitchen_alert(order, refresh=True)
+        db.session.commit()
+        emit_kds_refresh(order.branch_id)
+        flash("Cake messages saved and updated for the kitchen.", "success")
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    return redirect(url_for("customer.order_detail", order_id=order_id, _anchor=f"item-{item_id}"))
+
+
+@customer_bp.post("/orders/<int:order_id>/items/<int:item_id>/unavailable-choice")
+@login_required
+def choose_unavailable_order_item(order_id, item_id):
+    order = (
+        Order.query.filter_by(id=order_id, user_id=current_user.id)
+        .populate_existing().with_for_update().first_or_404()
+    )
+    item = order.items.filter_by(id=item_id).populate_existing().first_or_404()
+    try:
+        if item.unavailable_resolution or not item.unavailable_offer or order.status in {
+            "DELIVERED", "PICKED_UP", "SERVED", "COMPLETED", "CANCELLED", "REFUNDED", "REFUND_INITIATED",
+        }:
+            raise ValidationError("This item is no longer open for a decision.")
+        item.unavailable_choice = celebration_service.unavailable_choice(
+            request.form, offered=item.unavailable_offer, original_variant_id=item.variant_id,
+            quantity=item.quantity, branch_id=order.branch_id,
+        )
+        order.mark_status_change()
+        if order.status not in {"AWAITING_PAYMENT", "ON_HOLD"}:
+            get_container().notification_engine.create_kitchen_alert(order, refresh=True)
+        db.session.commit()
+        emit_kds_refresh(order.branch_id)
+        flash("Your instruction has been sent to the bakery.", "success")
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    return redirect(url_for("customer.order_detail", order_id=order_id, _anchor=f"item-{item_id}"))
+
+
+@customer_bp.get("/orders/<int:order_id>/pickup")
+@login_required
+def pickup_handoff(order_id):
+    order = Order.query.filter_by(id=order_id, user_id=current_user.id).first_or_404()
+    if not order.pickup_is_ready:
+        abort(404)
+    if not order.collection_code:
+        order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+        if not order.pickup_is_ready:
+            abort(404)
+        if not order.collection_code:
+            order.collection_code = Order.new_collection_code()
+            db.session.commit()
+    return render_template("customer/pickup_handoff.html", order=order)
+
+
+@customer_bp.get("/gift-delivery/<token>")
+def gift_tracking(token):
+    try:
+        order_id, recipient_index = gift_tracking_serializer().loads(token)
+    except (BadSignature, TypeError, ValueError):
+        abort(404)
+    if not isinstance(order_id, int):
+        abort(404)
+    order = db.get_or_404(Order, order_id)
+    if recipient_index is None:
+        if not order.gift_details:
+            abort(404)
+        status = order.status
+    else:
+        destinations = order.bulk_destinations or []
+        if not isinstance(recipient_index, int) or not 0 <= recipient_index < len(destinations):
+            abort(404)
+        status = destinations[recipient_index].get("status", "PENDING")
+    labels = {
+        "OUT_FOR_DELIVERY": "Your gift is on the way",
+        "DELIVERED": "Your gift has been delivered",
+        "DELAYED": "Your gift delivery is delayed",
+        "DELIVERY_ATTEMPTED": "Delivery was attempted",
+        "CANCELLED": "This gift delivery was cancelled",
+        "REFUNDED": "This gift delivery was cancelled",
+    }
+    if order.status in {"DELAYED", "CANCELLED", "REFUNDED"} and status != "DELIVERED":
+        status = order.status
+    return render_template(
+        "customer/gift_tracking.html", status_label=labels.get(status, "Your gift is scheduled"),
+        delivery_date=order.delivery_date, delivery_window=order.delivery_slot,
+    ), 200, {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"}
 
 
 @customer_bp.route("/track/<token>")
@@ -2016,7 +2886,10 @@ def payment_link_page(token):
 @customer_bp.route("/orders/<int:order_id>/cancel", methods=["POST"])
 @login_required
 def cancel_order(order_id):
-    order = Order.query.filter_by(id=order_id, user_id=current_user.id).first_or_404()
+    order = (
+        Order.query.filter_by(id=order_id, user_id=current_user.id)
+        .populate_existing().with_for_update().first_or_404()
+    )
     if not order.can_cancel():
         flash(
             "Order cannot be cancelled at this stage (must be within 2 minutes of placing).",
@@ -2080,48 +2953,91 @@ def cancel_order(order_id):
     return redirect(url_for("customer.order_history"))
 
 
-@customer_bp.route("/orders/<int:order_id>/reorder")
+@customer_bp.route("/orders/<int:order_id>/reorder", methods=["GET", "POST"])
 @login_required
 def reorder(order_id):
     order = Order.query.filter_by(id=order_id, user_id=current_user.id).first_or_404()
-    added = 0
-    skipped = []
-    for item in order.items.all():
-        variant = (
-            db.session.get(ProductVariant, item.variant_id) if item.variant_id else None
-        )
-        if variant and variant.stock > 0:
-            quantity_to_add = min(item.quantity, variant.stock)
-            existing = Cart.query.filter_by(
-                user_id=current_user.id,
-                product_id=item.product_id,
-                variant_id=item.variant_id,
-            ).first()
-            if existing:
-                existing.quantity = min(
-                    existing.quantity + quantity_to_add, variant.stock
-                )
-            else:
-                db.session.add(
-                    Cart(
-                        user_id=current_user.id,
-                        product_id=item.product_id,
-                        variant_id=item.variant_id,
-                        quantity=quantity_to_add,
-                    )
-                )
-            added += quantity_to_add
+    lines = order.items.all()
+    standard = []
+    cakes = []
+    boxes = {}
+    box_stock = {variant.id: variant.stock for variant in celebration_service.box_options()}
+    for item in lines:
+        if item.box_group:
+            boxes.setdefault(item.box_group, []).append(item)
+        elif item.shortage_refunded:
+            continue
+        elif item.custom_design_id:
+            design = db.session.get(CakeDesign, item.custom_design_id)
+            if not design:
+                continue
+            values = design_form_values(design)
+            values.update(required_date=cake_design_service.earliest_date(), message="")
+            try:
+                quote = cake_design_service.resolve_design(values)
+            except ValidationError:
+                quote = None
+            cakes.append((item, design, quote))
         else:
-            skipped.append(item.product_name)
-    db.session.commit()
-    if added:
-        flash(f"{added} item(s) added to cart!", "success")
-    if skipped:
-        flash(
-            "Some previous items are unavailable right now: " + ", ".join(skipped[:3]),
-            "warning",
-        )
-    return redirect(url_for("customer.cart"))
+            variant = item.variant
+            available = bool(variant and variant.product.is_active and (variant.stock or 0) > 0)
+            standard.append((item, variant if available else None))
+
+    if request.method == "POST":
+        selection = request.form.get("selection")
+        if selection == "standard":
+            added = 0
+            for item, variant in standard:
+                if not variant:
+                    continue
+                existing = Cart.query.filter_by(
+                    user_id=current_user.id, product_id=variant.product_id, variant_id=variant.id,
+                ).first()
+                current_quantity = existing.quantity if existing else 0
+                quantity = min(item.quantity, max(0, variant.stock - current_quantity))
+                if quantity <= 0:
+                    continue
+                if existing:
+                    existing.quantity = current_quantity + quantity
+                else:
+                    db.session.add(Cart(
+                        user_id=current_user.id, product_id=variant.product_id,
+                        variant_id=variant.id, quantity=quantity,
+                    ))
+                added += quantity
+            db.session.commit()
+            flash(f"{added} item(s) added to cart." if added else "No available quantities were added.", "info")
+            return redirect(url_for("customer.cart"))
+        item_id = request.form.get("item_id", type=int)
+        entry = next(((item, design) for item, design, _ in cakes if item.id == item_id), None)
+        if selection != "cake" or not entry:
+            abort(400)
+        item, design = entry
+        try:
+            messages = celebration_service.submitted_cake_messages(request.form, item.quantity)
+            values = design_form_values(design)
+            values.update(required_date=request.form.get("required_date"), message="")
+            fields = cake_design_service.resolve_design(values)
+        except ValidationError as exc:
+            flash(str(exc), "warning")
+        else:
+            product = ensure_custom_cake_product()
+            new_design = CakeDesign(user_id=current_user.id, status="DRAFT", **fields)
+            db.session.add(new_design)
+            db.session.flush()
+            db.session.add(Cart(
+                user_id=current_user.id, product_id=product.id, custom_design_id=new_design.id,
+                quantity=item.quantity, cake_messages=messages,
+            ))
+            db.session.commit()
+            flash("Custom cake added with the new wording.", "success")
+            return redirect(url_for("customer.cart"))
+
+    return render_template(
+        "customer/reorder_preview.html", order=order, standard=standard, cakes=cakes, boxes=boxes,
+        box_stock=box_stock, earliest_date=cake_design_service.earliest_date().isoformat(),
+        message_max_length=min(120, current_app.config.get("CUSTOM_CAKE_MESSAGE_MAX_LENGTH", 60)),
+    )
 
 
 @customer_bp.route("/orders/<int:order_id>/change-address", methods=["POST"])
@@ -2152,6 +3068,9 @@ def change_address(order_id):
         latitude=None,
         longitude=None,
         order_subtotal=order.subtotal,
+        address_line1=new_payload["address_line1"],
+        address_line2=new_payload["address_line2"],
+        city=new_payload["city"],
     )
     order.address_line1 = new_payload["address_line1"]
     order.address_line2 = new_payload["address_line2"]
@@ -2230,24 +3149,62 @@ def add_review():
         )
         return redirect(url_for("customer.product_detail", product_id=product_id))
 
-    existing = Review.query.filter_by(
-        product_id=product_id, user_id=current_user.id
-    ).first()
-    if existing:
-        existing.rating = rating
-        existing.comment = comment
-    else:
-        db.session.add(
-            Review(
-                product_id=product_id,
-                user_id=current_user.id,
-                rating=rating,
-                comment=comment,
-            )
-        )
+    review = Review.query.filter_by(product_id=product_id, user_id=current_user.id).first()
+    if review is None:
+        review = Review(product_id=product_id, user_id=current_user.id)
+    photo = request.files.get("photo")
+    if photo and photo.filename:
+        item = delivered_review_items(current_user.id, product_id).filter(
+            OrderItem.id == request.form.get("photo_order_item_id", type=int)
+        ).first()
+        if not item or not item.ordered_size:
+            flash("Choose the purchased size shown in the photo.", "warning")
+            return redirect(url_for("customer.product_detail", product_id=product_id, _anchor="tab-reviews"))
+        try:
+            review.photo_url = save_review_photo(photo)
+        except ValidationError as exc:
+            flash(str(exc), "warning")
+            return redirect(url_for("customer.product_detail", product_id=product_id, _anchor="tab-reviews"))
+        review.photo_ordered_size = item.ordered_size
+    elif request.form.get("remove_photo"):
+        review.photo_url = None
+        review.photo_ordered_size = None
+
+    review.rating = rating
+    review.comment = comment
+    db.session.add(review)
     db.session.commit()
     flash("Review submitted! Thank you.", "success")
-    return redirect(url_for("customer.product_detail", product_id=product_id))
+    return redirect(url_for("customer.product_detail", product_id=product_id, _anchor="tab-reviews"))
+
+
+def normalized_customer_photo(upload):
+    from io import BytesIO
+
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    max_bytes = 8 * 1024 * 1024
+    payload = upload.stream.read(max_bytes + 1)
+    if len(payload) > max_bytes:
+        raise ValidationError("Choose a photo smaller than 8 MB.")
+    try:
+        with Image.open(BytesIO(payload), formats=("JPEG", "PNG", "WEBP")) as photo:
+            if photo.width * photo.height > 24_000_000:
+                raise ValidationError("Choose a photo with fewer than 24 megapixels.")
+            image = ImageOps.exif_transpose(photo).convert("RGB")
+            image.thumbnail((1600, 1600))
+            encoded = BytesIO()
+            image.save(encoded, format="JPEG", quality=86)
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
+        raise ValidationError("Upload a valid JPEG, PNG, or WebP photo.") from exc
+    return encoded.getvalue()
+
+
+def save_review_photo(upload):
+    from io import BytesIO
+    from werkzeug.datastructures import FileStorage
+
+    file = FileStorage(stream=BytesIO(normalized_customer_photo(upload)), filename="review.jpg", content_type="image/jpeg")
+    return get_container().storage_service.upload_product_image(file, filename_prefix="review")
 
 
 # ────────────────────────────────────────
@@ -2498,6 +3455,187 @@ def occasion_reminders():
     )
 
 
+@customer_bp.route("/custom-cake/inquiry", methods=["GET", "POST"])
+@login_required
+def custom_cake_inquiry():
+    if request.method == "POST":
+        try:
+            needed = date.fromisoformat(request.form.get("required_date", ""))
+            servings = request.form.get("servings", type=int)
+            budget = (request.form.get("budget") or "").strip()
+            brief = (request.form.get("brief") or "").strip()
+            if needed < cake_design_service.earliest_date() or not servings or not 1 <= servings <= 1000 or not budget or len(budget) > 80 or not brief or len(brief) > 2000:
+                raise ValidationError("Enter a future date, servings, budget and design details.")
+            upload = request.files.get("photo")
+            photo = normalized_customer_photo(upload) if upload and upload.filename else None
+        except (ValueError, ValidationError) as exc:
+            flash(str(exc) if isinstance(exc, ValidationError) else "Choose the date you need the cake.", "warning")
+        else:
+            inquiry = CorporateInquiry(
+                status="new", is_custom_cake=True, reference_photo=photo,
+                contact_name=current_user.name, company_name="Custom cake",
+                work_email=current_user.email, mobile=current_user.phone or "",
+                delivery_location="To be confirmed", required_date=needed,
+                people_count=servings, budget_range=budget, products_required="Custom cake", notes=brief,
+            )
+            db.session.add(inquiry)
+            db.session.commit()
+            flash("Your design brief is with the bakery. Your quote will appear in My quotes.", "success")
+            return redirect(url_for("customer.my_order_quotes"))
+    return render_template("customer/custom_cake_inquiry.html", earliest=cake_design_service.earliest_date())
+
+
+@customer_bp.get("/my-quotes")
+@login_required
+def my_order_quotes():
+    from utils.fulfillment_links import quote_share_token
+
+    quotes = CorporateQuote.query.join(CorporateInquiry).filter(
+        func.lower(CorporateInquiry.work_email) == current_user.email.lower(),
+        CorporateQuote.status.in_(("sent", "approved", "ordered")),
+    ).order_by(CorporateQuote.created_at.desc()).all()
+    return render_template("customer/order_quotes.html", quotes=quotes, quote_share_token=quote_share_token)
+
+
+@customer_bp.route("/quote/<token>", methods=["GET", "POST"])
+def shared_order_quote(token):
+    from utils.fulfillment_links import quote_serializer
+
+    try:
+        quote_id = quote_serializer().loads(token)
+    except BadSignature:
+        abort(404)
+    quote = CorporateQuote.query.filter_by(id=quote_id).populate_existing().with_for_update().first_or_404()
+    inquiry = quote.inquiry
+    if quote.status not in {"sent", "approved", "ordered"}:
+        abort(404)
+    buyer = current_user.is_authenticated and current_user.email.lower() == inquiry.work_email.lower()
+    expired = not quote.validity_date or quote.validity_date < utcnow().date()
+    try:
+        rows = json.loads(quote.line_items_json or "[]")
+    except ValueError:
+        rows = []
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    container = get_container()
+    branch = current_app.config.get("DEFAULT_BRANCH_ID")
+    slots = container.delivery_schedule_service.available_slot_labels(branch, inquiry.required_date)
+    if slots is None:
+        slots = container.slot_service.get_available_slots(inquiry.required_date)
+    if request.method == "POST":
+        if not buyer:
+            abort(403)
+        if quote.status == "ordered" and inquiry.related_order_id:
+            return redirect(url_for("customer.order_detail", order_id=inquiry.related_order_id))
+        if expired:
+            abort(409)
+        action = request.form.get("action")
+        if action == "approve" and quote.status == "sent":
+            quote.status = "approved"
+            quote.approved_at = utcnow()
+            inquiry.status = "approved"
+            db.session.commit()
+            return redirect(url_for("customer.shared_order_quote", token=token))
+        if action == "place" and quote.status == "approved":
+            try:
+                order = place_approved_quote(quote, rows)
+            except (ValidationError, ValueError, ArithmeticError) as exc:
+                db.session.rollback()
+                flash(str(exc) if isinstance(exc, ValidationError) else "Check the quote and delivery details.", "warning")
+            else:
+                emit_new_order(order)
+                return redirect(url_for("customer.order_detail", order_id=order.id))
+    return render_template(
+        "customer/shared_order_quote.html", quote=quote, rows=rows, buyer=buyer,
+        expired=expired, slots=slots, token=token,
+    ), 200, {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"}
+
+
+def place_approved_quote(quote, rows):
+    from services.order_service import OrderLineInput
+
+    container = get_container()
+    inquiry = db.session.get(CorporateInquiry, quote.inquiry_id, with_for_update=True, populate_existing=True)
+    if inquiry.related_order_id:
+        return db.session.get(Order, inquiry.related_order_id)
+    if quote.advance_required:
+        raise ValidationError("The bakery must arrange the advance payment for this quote before placing the order.")
+    container.customer_risk_service.ensure_can_purchase(current_user, payment_method="COD")
+    if not rows or len(rows) > 100:
+        raise ValidationError("Ask the bakery for a quote with itemized quantities and prices.")
+    branch = current_app.config.get("DEFAULT_BRANCH_ID")
+    lines = []
+    for row in rows:
+        qty = int(row.get("qty") or 0)
+        price = Decimal(str(row.get("unit_price", 0))).quantize(Decimal("0.01"))
+        if not 1 <= qty <= 1000 or not price.is_finite() or price <= 0:
+            raise ValidationError("Ask the bakery to correct the quoted quantity and unit price.")
+        if row.get("variant_id"):
+            variant = db.session.get(ProductVariant, int(row["variant_id"]))
+            if not variant:
+                raise ValidationError("A quoted size is no longer available.")
+            lines.append(container.order_service.build_line_from_variant(variant, qty, price))
+        elif inquiry.is_custom_cake and row.get("kind") == "custom_cake":
+            product = ensure_custom_cake_product()
+            lines.append(OrderLineInput(
+                product_id=product.id, variant_id=None, product_name=str(row.get("name") or "Quoted custom cake")[:200],
+                variant_name="", quantity=qty, unit_price=price, recipe_product=product,
+                design_summary=(quote.terms or inquiry.notes or "")[:2000],
+            ))
+        else:
+            raise ValidationError("Ask the bakery to link each quoted product to an orderable size.")
+    if sum(line.unit_price * line.quantity for line in lines) != quote.subtotal:
+        raise ValidationError("The quote subtotal does not match its itemized prices.")
+    container = get_container()
+    day = inquiry.required_date
+    label = request.form.get("slot")
+    schedule = container.delivery_schedule_service
+    if schedule.has_configured_slots(branch):
+        slot = schedule.validate_delivery_slot(branch, day, label, workload=schedule.production_workload(lines))
+        moment = datetime.combine(day, slot.start_time)
+    else:
+        label = container.slot_service.validate_delivery_selection(day, label)
+        moment = container.slot_service.scheduled_datetime_for_selection(day, selected_slot=label)
+    validate_preorder_requirements(lines, moment)
+    address = extract_address_payload(request.form, default_phone=inquiry.mobile or current_user.phone or "")
+    errors = validate_address_payload(address)
+    if errors:
+        raise ValidationError(errors[0])
+    coverage = container.delivery_zone_service.validate_delivery(
+        branch_id=branch, pincode=address["pincode"], order_subtotal=quote.subtotal,
+        address_line1=address["address_line1"], address_line2=address["address_line2"], city=address["city"],
+    )
+    if Decimal(str(coverage.delivery_fee or 0)) != quote.delivery_charges:
+        raise ValidationError("Ask the bakery to update the quote for this address.")
+    taxable = quote.subtotal + quote.customization_charges + quote.packaging_charges - quote.discount
+    if taxable < 0 or quote.total != taxable + quote.delivery_charges + quote.tax_amount or quote.total <= 0:
+        raise ValidationError("Ask the bakery to review the quoted totals.")
+    schedule.hold_window(branch, day, label, lines)
+    celebration_service.validate_stock(lines, branch)
+    created = container.order_service.create_order(
+        user_id=current_user.id, branch_id=branch, lines=lines,
+        subtotal=quote.subtotal + quote.customization_charges + quote.packaging_charges,
+        discount=quote.discount, delivery_charge=quote.delivery_charges, gst_amount=quote.tax_amount,
+        gst_rate=quote.tax_amount * 100 / taxable if taxable else Decimal("0.00"),
+        cgst_amount=(quote.tax_amount / 2).quantize(Decimal("0.01")),
+        sgst_amount=quote.tax_amount - (quote.tax_amount / 2).quantize(Decimal("0.01")),
+        total=quote.total, fulfillment_type="DELIVERY", delivery_date=day, delivery_slot=label,
+        address_line1=address["address_line1"], address_line2=address["address_line2"],
+        city=address["city"], pincode=address["pincode"], phone=address["phone"],
+        serviceability_result=coverage, special_note=f"Approved quote #{quote.id}. {quote.terms or ''}"[:2000],
+        b2b_company_name=inquiry.company_name, payment_method="COD", payment_reason="approved_quote",
+        status="ON_HOLD" if container.customer_risk_service.order_needs_manual_approval(current_user) else "PLACED",
+    )
+    inquiry.related_order_id = created.order.id
+    inquiry.status = "order_created"
+    quote.status = "ordered"
+    if created.order.status == "PLACED":
+        container.notification_engine.create_kitchen_alert(created.order)
+    db.session.commit()
+    for variant_id in set(created.stock_update_variant_ids):
+        emit_stock_updated(db.session.get(ProductVariant, variant_id), include_customer=True)
+    return created.order
+
+
 @customer_bp.route("/corporate-orders", methods=["GET", "POST"])
 def corporate_orders():
     product_examples = (
@@ -2588,6 +3726,268 @@ def corporate_orders():
     )
 
 
+BULK_RECIPIENT_FIELDS = ("name", "email", "phone", "address_line1", "address_line2", "city", "pincode", "note")
+
+
+def bulk_recipient_rows(form):
+    columns = [form.getlist(field) for field in BULK_RECIPIENT_FIELDS]
+    if len(columns[0]) > 50 or any(len(column) != len(columns[0]) for column in columns):
+        raise ValidationError("Enter up to 50 recipients per order.")
+    return [dict(zip(BULK_RECIPIENT_FIELDS, (value.strip() for value in row))) for row in zip(*columns)]
+
+
+@customer_bp.get("/corporate-orders/recipient-template.csv")
+@login_required
+def bulk_recipient_template():
+    return ",".join(BULK_RECIPIENT_FIELDS) + "\r\n", 200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="gift-recipients.csv"',
+    }
+
+
+def import_bulk_recipients(upload):
+    if not upload or not upload.filename or not upload.filename.lower().endswith(".csv"):
+        raise ValidationError("Choose a spreadsheet exported as a CSV file.")
+    data = upload.stream.read(128 * 1024 + 1)
+    if len(data) > 128 * 1024:
+        raise ValidationError("Choose a CSV file smaller than 128 KB.")
+    try:
+        reader = csv.DictReader(StringIO(data.decode("utf-8-sig")), strict=True)
+        headers = [header.strip().lower() for header in reader.fieldnames or []]
+        required = {"name", "phone", "address_line1", "city", "pincode"}
+        if not required.issubset(headers) or len(set(headers)) != len(headers):
+            raise ValidationError("Use the CSV template headers, with one unique column per field.")
+        reader.fieldnames = headers
+        rows = []
+        for raw in reader:
+            if None in raw:
+                raise ValidationError(f"CSV row {reader.line_num} contains an extra column.")
+            row = {field: (raw.get(field) or "").strip() for field in BULK_RECIPIENT_FIELDS}
+            if any(row.values()):
+                rows.append(row)
+            if len(rows) > 50:
+                raise ValidationError("Enter up to 50 recipients per order.")
+    except (UnicodeError, csv.Error) as exc:
+        raise ValidationError("Save the spreadsheet as a UTF-8 CSV and check the quoted fields.") from exc
+    if not rows:
+        raise ValidationError("The spreadsheet has no recipient rows.")
+    return rows
+
+
+def bulk_delivery_quote(variant, rows, form, branch_id):
+    container = get_container()
+    if not variant or not 2 <= len(rows) <= 50:
+        raise ValidationError("Choose a gift box and enter between 2 and 50 recipients.")
+    if (branch_id and variant.branch_id and variant.branch_id != branch_id) or variant.stock < len(rows):
+        raise ValidationError("There are not enough boxes available at this branch.")
+    company_name = (form.get("company_name") or "").strip()
+    if len(company_name) > 160:
+        raise ValidationError("Use a company name up to 160 characters.")
+    try:
+        delivery_date = date.fromisoformat(form.get("delivery_date", ""))
+    except ValueError as exc:
+        raise ValidationError("Choose a valid delivery date.") from exc
+    slot = form.get("delivery_slot", "")
+    if container.delivery_schedule_service.has_configured_slots(branch_id):
+        configured_slot = container.delivery_schedule_service.validate_delivery_slot(
+            branch_id, delivery_date, slot,
+            workload=(variant.product.production_effort or 1) * len(rows),
+        )
+        slot = configured_slot.label
+        scheduled_for = datetime.combine(delivery_date, configured_slot.start_time)
+    else:
+        slot = container.slot_service.validate_delivery_selection(delivery_date, slot)
+        scheduled_for = container.slot_service.scheduled_datetime_for_selection(delivery_date, selected_slot=slot)
+    try:
+        validate_preorder_requirements([variant], scheduled_for)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    price = container.pricing_service.resolve_product_price(variant.product, variant)["price"]
+    destinations = []
+    total_fees = Decimal("0")
+    limits = {"name": 120, "email": 254, "phone": 20, "address_line1": 255,
+              "address_line2": 255, "city": 100, "pincode": 6, "note": 500}
+    for row in rows:
+        destination = dict(row)
+        errors = validate_address_payload(row)
+        if not row["name"]:
+            errors.append("Enter the recipient name.")
+        if not 10 <= len(re.sub(r"[^0-9]", "", row["phone"])) <= 15:
+            errors.append("Enter a valid recipient phone number.")
+        if row["email"] and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", row["email"]):
+            errors.append("Enter a valid recipient email.")
+        if any(len(row[field]) > limit for field, limit in limits.items()):
+            errors.append("One of the recipient fields is too long.")
+        if errors:
+            destination.update(eligible=False, message=errors[0], fee=None)
+        else:
+            result = container.delivery_zone_service.check_serviceability(
+                branch_id=branch_id, pincode=row["pincode"], order_subtotal=price,
+                address_line1=row["address_line1"], address_line2=row["address_line2"], city=row["city"],
+            )
+            fee = Decimal(str(result.delivery_fee or 0)).quantize(Decimal("0.01"))
+            destination.update(
+                eligible=result.serviceable, message=result.message,
+                fee=str(fee) if result.serviceable else None,
+            )
+            if result.serviceable:
+                total_fees += fee
+        destinations.append(destination)
+
+    subtotal = price * len(rows)
+    rate = container.finance_service.resolve_active_sales_tax_rate()
+    tax = container.finance_service.calculate_sales_gst(subtotal, rate_percent=rate)
+    return {
+        "variant_id": variant.id, "box_name": celebration_service.variant_label(variant),
+        "branch_id": branch_id, "company_name": company_name,
+        "delivery_date": delivery_date.isoformat(), "delivery_slot": slot,
+        "unit_price": str(price), "subtotal": str(subtotal), "delivery_charge": str(total_fees),
+        "gst_rate": str(rate), "gst": str(tax["gst_amount"]),
+        "total": str(subtotal + total_fees + tax["gst_amount"]),
+        "destinations": destinations,
+    }
+
+
+@customer_bp.route("/corporate-orders/bulk-gifting", methods=["GET", "POST"])
+@login_required
+def bulk_gifting():
+    container = get_container()
+    options = celebration_service.box_options(bulk=True)
+    selected_variant = request.form.get("box_variant_id", type=int)
+    variant = next((option for option in options if option.id == selected_variant), None)
+    branch_id = current_app.config.get("DEFAULT_BRANCH_ID")
+    time_slots = [slot.label for slot in container.delivery_schedule_service.slots(branch_id)]
+    time_slots = time_slots or current_app.config["TIME_SLOTS"]
+    rows = []
+    quote = None
+    quote_token = None
+    if request.method == "POST":
+        serializer = URLSafeTimedSerializer(current_app.secret_key, salt="bulk-gift-quote")
+        submit_order = request.form.get("action") == "place"
+        token_data = None
+        try:
+            if submit_order:
+                token_data = serializer.loads(request.form.get("quote_token", ""), max_age=900)
+                if token_data.get("buyer") != current_user.id:
+                    raise ValidationError("Review a fresh quote before placing this order.")
+                existing = Order.query.filter_by(
+                    user_id=current_user.id, idempotency_key=token_data["key"]
+                ).first()
+                if existing:
+                    return redirect(url_for("customer.order_detail", order_id=existing.id))
+            rows = bulk_recipient_rows(request.form)
+            if request.form.get("action") == "import":
+                imported = import_bulk_recipients(request.files.get("recipient_csv"))
+                nonempty = [row for row in rows if any(row.values())]
+                if len(nonempty) + len(imported) > 50:
+                    raise ValidationError("Enter up to 50 recipients per order.")
+                rows = nonempty + imported
+                if not variant:
+                    raise ValidationError("Recipients imported. Choose a gift box and delivery date to check delivery.")
+            quote = bulk_delivery_quote(variant, rows, request.form, branch_id)
+            digest = sha256(json.dumps(quote, sort_keys=True).encode()).hexdigest()
+            eligible = all(destination["eligible"] for destination in quote["destinations"])
+            if eligible:
+                quote_token = serializer.dumps({
+                    "buyer": current_user.id, "digest": digest, "key": "bulk-" + secrets.token_hex(20),
+                })
+            if submit_order:
+                if not eligible or token_data.get("digest") != digest:
+                    raise ValidationError("The quote changed. Review the updated delivery costs before placing the order.")
+                order, payment_link = place_bulk_gift_order(variant, quote, token_data["key"])
+                if payment_link:
+                    return redirect(url_for("customer.payment_link_page", token=payment_link.token))
+                return redirect(url_for("customer.order_detail", order_id=order.id))
+        except BadSignature:
+            flash("The quote expired. Check delivery again to continue.", "warning")
+            try:
+                rows = bulk_recipient_rows(request.form)
+            except ValidationError:
+                rows = []
+        except ValidationError as exc:
+            db.session.rollback()
+            flash(str(exc), "warning")
+        except IntegrityError:
+            db.session.rollback()
+            existing = Order.query.filter_by(
+                user_id=current_user.id, idempotency_key=token_data["key"]
+            ).first() if token_data else None
+            if existing:
+                return redirect(url_for("customer.order_detail", order_id=existing.id))
+            raise
+
+    return render_template(
+        "customer/bulk_gifting.html", options=options, rows=rows, quote=quote, quote_token=quote_token,
+        selected_variant=selected_variant, time_slots=time_slots, earliest_date=utcnow().date().isoformat(),
+    )
+
+
+def place_bulk_gift_order(variant, quote, idempotency_key):
+    container = get_container()
+    destinations = quote["destinations"]
+    payment_method = request.form.get("payment_method") or "UPI"
+    if payment_method not in {"UPI", "CARD", "GIFT_CARD"}:
+        raise ValidationError("Choose a valid payment method.")
+    container.customer_risk_service.ensure_can_purchase(current_user, payment_method=payment_method)
+    line = container.order_service.build_line_from_variant(variant, len(destinations), quote["unit_price"])
+    container.delivery_schedule_service.hold_window(
+        quote["branch_id"], date.fromisoformat(quote["delivery_date"]), quote["delivery_slot"], [line],
+    )
+    celebration_service.validate_stock([line], quote["branch_id"])
+    total = Decimal(quote["total"])
+    gift_card_code = (request.form.get("gift_card_code") or "").strip().upper()
+    paid_by_gift_card = payment_method == "GIFT_CARD"
+    if paid_by_gift_card:
+        preview = container.gift_card_service.preview_redemption(gift_card_code, total, lock=True)
+        if preview["amount"] != total:
+            raise ValidationError("The gift card balance must cover the full bulk order total.")
+
+    result = container.order_service.create_order(
+        user_id=current_user.id, branch_id=quote["branch_id"], lines=[line],
+        subtotal=Decimal(quote["subtotal"]), delivery_charge=Decimal(quote["delivery_charge"]),
+        gst_rate=Decimal(quote["gst_rate"]), gst_amount=Decimal(quote["gst"]),
+        total=Decimal("0") if paid_by_gift_card else total,
+        gift_card_code=gift_card_code if paid_by_gift_card else None,
+        gift_card_redemption_amount=total if paid_by_gift_card else Decimal("0"),
+        status=(
+            "ON_HOLD" if paid_by_gift_card and container.customer_risk_service.order_needs_manual_approval(current_user)
+            else "PLACED" if paid_by_gift_card else "AWAITING_PAYMENT"
+        ),
+        payment_method=payment_method, payment_status="PAID" if paid_by_gift_card else "PENDING",
+        fulfillment_type="BULK_DELIVERY", delivery_date=date.fromisoformat(quote["delivery_date"]),
+        delivery_slot=quote["delivery_slot"], b2b_company_name=quote["company_name"],
+        channel="online", source="WEB", payment_reason="bulk_gift_checkout",
+    )
+    order = result.order
+    order.idempotency_key = idempotency_key
+    order.bulk_destinations = [
+        {**{key: row[key] for key in (*BULK_RECIPIENT_FIELDS, "fee")}, "status": "PENDING"}
+        for row in destinations
+    ]
+    payment_link = None
+    if paid_by_gift_card:
+        container.gift_card_service.redeem(gift_card_code, order, total, actor_id=current_user.id)
+        if order.status == "PLACED":
+            container.notification_engine.create_kitchen_alert(order)
+    else:
+        payment_link = create_order_payment_link(order)
+    db.session.commit()
+    emit_new_order(order)
+    for variant_id in result.stock_update_variant_ids:
+        emit_stock_updated(db.session.get(ProductVariant, variant_id), include_customer=True)
+    for material_id in set(result.stock_update_material_ids):
+        emit_stock_updated(db.session.get(RawMaterial, material_id))
+    try:
+        send_order_placed_email(order)
+        if order.status == "PLACED":
+            for index, recipient in enumerate(order.bulk_destinations):
+                send_gift_delivery_update(order, "PLACED", recipient, recipient_index=index)
+    except Exception:
+        current_app.logger.exception("Bulk gift email dispatch failed for order %s", order.id)
+    return order, payment_link
+
+
 @customer_bp.route("/subscription")
 @login_required
 def subscription():
@@ -2621,6 +4021,138 @@ def subscribe():
         "info",
     )
     return redirect(url_for("customer.payment_link_page", token=payment_link.token))
+
+
+_LOYALTY_REWARD_MULTIPLIERS = (5, 10, 25, 50)
+
+
+def _describe_loyalty_reason(reason):
+    if not reason:
+        return "Loyalty activity"
+    if reason.startswith("reward_redeemed:"):
+        return "Reward redemption"
+    if reason == "order_earned":
+        return "Points earned on a delivered order"
+    if reason == "redeemed":
+        return "Points redeemed at checkout"
+    if reason in {"admin_adj", "manual_adjustment"}:
+        return "Adjustment by bakery team"
+    if reason == "referral_reward":
+        return "Referral reward"
+    if reason.startswith("birthday:"):
+        return "Birthday bonus"
+    if reason == "expired":
+        return "Points expired"
+    return reason.replace("_", " ").strip().title()
+
+
+def _build_loyalty_rewards(rules, available_points):
+    redeem_per = max(1, rules["LOYALTY_REDEEM_PER"])
+    redeem_rate = max(1, rules["LOYALTY_REDEEM_RATE"])
+    rewards = []
+    for multiplier in _LOYALTY_REWARD_MULTIPLIERS:
+        points = redeem_per * multiplier
+        value = redeem_rate * multiplier
+        rewards.append(
+            {
+                "points": points,
+                "value": value,
+                "label": f"₹{value}",
+                "eligible": available_points >= points,
+            }
+        )
+    return rewards
+
+
+@customer_bp.route("/loyalty")
+@login_required
+def loyalty_points():
+    if not has_role(current_user, "customer"):
+        flash("Loyalty rewards are available to customer accounts.", "warning")
+        return redirect(url_for("auth.profile"))
+
+    rules = get_loyalty_config()
+    available_points = current_user.loyalty_points
+
+    now = utcnow()
+    entries = (
+        LoyaltyLedger.query.filter_by(user_id=current_user.id)
+        .order_by(LoyaltyLedger.created_at.asc(), LoyaltyLedger.id.asc())
+        .all()
+    )
+    history = []
+    running = 0
+    for entry in entries:
+        if entry.expires_at is not None and entry.expires_at <= now:
+            continue
+        points = int(entry.points or 0)
+        running = max(0, running + points)
+        history.append(
+            {
+                "created_at": entry.created_at,
+                "description": _describe_loyalty_reason(entry.reason),
+                "order_id": entry.order_id,
+                "earned": points if points > 0 else 0,
+                "redeemed": -points if points < 0 else 0,
+                "balance": running,
+            }
+        )
+    history.reverse()
+
+    redeem_per = max(1, rules["LOYALTY_REDEEM_PER"])
+    redeem_rate = max(1, rules["LOYALTY_REDEEM_RATE"])
+    redemption_value = (available_points // redeem_per) * redeem_rate
+
+    redeem_token = secrets.token_urlsafe(16)
+    tokens = session.get("loyalty_redeem_tokens", [])
+    tokens = (tokens + [redeem_token])[-8:]
+    session["loyalty_redeem_tokens"] = tokens
+
+    return render_template(
+        "customer/loyalty_points.html",
+        rules=rules,
+        available_points=available_points,
+        tier=current_user.loyalty_tier,
+        redemption_value=redemption_value,
+        rewards=_build_loyalty_rewards(rules, available_points),
+        history=history,
+        redeem_token=redeem_token,
+    )
+
+
+@customer_bp.route("/loyalty/redeem", methods=["POST"])
+@login_required
+def redeem_loyalty_reward():
+    if not has_role(current_user, "customer"):
+        flash("Loyalty rewards are available to customer accounts.", "warning")
+        return redirect(url_for("auth.profile"))
+
+    redeem_token = (request.form.get("redeem_token") or "").strip()
+    valid_tokens = session.get("loyalty_redeem_tokens", [])
+    if not redeem_token or redeem_token not in valid_tokens:
+        flash("That redemption was already processed. Please try again.", "warning")
+        return redirect(url_for("customer.loyalty_points"))
+    session["loyalty_redeem_tokens"] = [
+        value for value in valid_tokens if value != redeem_token
+    ]
+
+    points = request.form.get("points", type=int) or 0
+    try:
+        with db.session.begin_nested():
+            result = get_container().loyalty_service.redeem_reward(
+                current_user.id, points
+            )
+        db.session.commit()
+    except (ValueError, ValidationError) as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+        return redirect(url_for("customer.loyalty_points"))
+
+    flash(
+        f"Redeemed {result['points']} points for a ₹{result['value']} reward.",
+        "success",
+    )
+    return redirect(url_for("customer.loyalty_points"))
 
 
 @customer_bp.route("/subscriptions")
@@ -2699,6 +4231,9 @@ def create_recurring_subscription():
                 latitude=saved_address.latitude,
                 longitude=saved_address.longitude,
                 order_subtotal=Decimal(str(variant.price or variant.product.base_price or 0)) * quantity,
+                address_line1=saved_address.address_line1,
+                address_line2=saved_address.address_line2,
+                city=saved_address.city,
             )
         except ValidationError as exc:
             flash(str(exc), "danger")
@@ -2776,6 +4311,9 @@ def update_recurring_subscription(subscription_id):
                 latitude=saved_address.latitude,
                 longitude=saved_address.longitude,
                 order_subtotal=Decimal(str(variant.price or variant.product.base_price or 0)) * quantity,
+                address_line1=saved_address.address_line1,
+                address_line2=saved_address.address_line2,
+                city=saved_address.city,
             )
         except ValidationError as exc:
             flash(str(exc), "danger")

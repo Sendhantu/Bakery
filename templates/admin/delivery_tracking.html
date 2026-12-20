@@ -1,0 +1,62 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Live Tracking — Admin{% endblock %}
+{% block content %}
+<div class="delivery-tracking-page">
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Live Tracking</h1>
+      <p class="section-subtitle" style="margin-bottom:0">
+        Active home deliveries for {{ branch_scope_label }}. Location updates appear as riders' devices report them.
+      </p>
+    </div>
+    <div class="flex gap-2 flex-wrap">
+      <button type="button" class="btn btn-outline" id="delivery-tracking-refresh">Refresh</button>
+      <a href="{{ url_for('admin.delivery_map') }}" class="btn btn-primary">Open Map</a>
+    </div>
+  </div>
+</section>
+
+<div class="delivery-tracking-meta">
+  <span class="text-sm text-muted" id="delivery-tracking-updated">Updated just now</span>
+  <span class="delivery-tracking-live" id="delivery-tracking-indicator">
+    <span class="delivery-tracking-live-dot"></span> Live updates on
+  </span>
+</div>
+
+<div class="delivery-tracking-grid" id="delivery-tracking-grid">
+  {% for item in initial_tracking %}
+  <article class="card delivery-tracking-card" data-order-id="{{ item.order_id }}">
+    <div class="delivery-tracking-card-head">
+      <div>
+        <div class="delivery-tracking-order">#{{ item.order_number }}</div>
+        <div class="text-sm text-muted">Customer: {{ item.customer }}</div>
+      </div>
+      <span class="admin-status-badge" data-status="{{ (item.status or 'unknown')|lower }}">{{ item.status_label or (item.status or 'UNKNOWN')|replace('_', ' ')|title }}</span>
+    </div>
+    <dl class="delivery-tracking-facts">
+      <div><dt>Delivery Person</dt><dd>{{ item.agent_name or 'Unassigned' }}</dd></div>
+      <div><dt>Status</dt><dd>{{ item.status_label or (item.status or '')|replace('_', ' ')|title }}</dd></div>
+      <div><dt>Distance Remaining</dt><dd>{% if item.distance_remaining_km is not none %}{{ '%.1f'|format(item.distance_remaining_km) }} KM{% else %}<span class="text-muted">Location unavailable</span>{% endif %}</dd></div>
+      <div><dt>ETA</dt><dd>{% if item.eta_minutes %}{{ item.eta_minutes }} minutes{% else %}<span class="text-muted">Unavailable</span>{% endif %}</dd></div>
+      <div><dt>Last Location Update</dt><dd>{% if item.has_live_location and item.last_location_at %}{{ item.last_location_at }}{% else %}<span class="text-muted">Location unavailable</span>{% endif %}</dd></div>
+    </dl>
+    <div class="delivery-tracking-card-foot">
+      <a href="{{ url_for('admin.order_detail', order_id=item.order_id) }}" class="btn btn-outline btn-sm">View order</a>
+    </div>
+  </article>
+  {% else %}
+  <div class="card delivery-tracking-empty">
+    <p class="text-muted" style="margin:0">No active deliveries right now.</p>
+  </div>
+  {% endfor %}
+</div>
+</div>
+
+<script type="application/json" id="delivery-tracking-data">{{ initial_tracking|tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/delivery_tracking.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,41 @@
+<div class="card">
+  <div class="card-header">Gift deliveries</div>
+  <div class="card-body">
+    <p class="mb-2">{{ order.delivery_date }} · {{ order.delivery_slot }}</p>
+    {% if staff_bulk_actions %}
+    <div class="flex gap-2 flex-wrap mb-2">
+      <a class="btn btn-outline btn-sm" href="{{ url_for('admin.bulk_exceptions', order_id=order.id) }}">Dispatch exceptions</a>
+      <a class="btn btn-outline btn-sm" href="{{ url_for('admin.bulk_dispatch', order_id=order.id) }}">Dispatch list</a>
+      <a class="btn btn-outline btn-sm" href="{{ url_for('admin.bulk_dispatch', order_id=order.id, view='labels') }}">Parcel labels</a>
+    </div>
+    {% endif %}
+    {% for recipient in order.bulk_destinations %}
+    <section class="detail-card mb-2">
+      <h3>{{ recipient.name }}</h3>
+      <p>{{ recipient.address_line1 }}{% if recipient.address_line2 %}, {{ recipient.address_line2 }}{% endif %}, {{ recipient.city }} {{ recipient.pincode }}</p>
+      <p>{{ recipient.phone }}{% if recipient.email %} · {{ recipient.email }}{% endif %}</p>
+      {% if recipient.note %}<p class="text-sm">Gift note · {{ recipient.note }}</p>{% endif %}
+      <p class="text-sm">Delivery ₹{{ '%.2f'|format(recipient.fee|float) }} · {{ recipient.status|replace('_', ' ')|title }}</p>
+      {% if recipient_tracking_links %}
+      <a class="btn btn-outline btn-sm mt-1" href="{{ recipient_tracking_links[loop.index0] }}">Recipient tracking link</a>
+      {% endif %}
+      {% if recipient.attempts %}
+      <details><summary>Delivery history</summary><ul>{% for attempt in recipient.attempts %}<li>{{ attempt.status|replace('_', ' ')|title }} · {{ attempt.at[:10] }}</li>{% endfor %}</ul></details>
+      {% endif %}
+      {% if staff_bulk_actions and order.payment_status == 'PAID' and order.status in ['PACKED', 'READY_FOR_DISPATCH', 'OUT_FOR_DELIVERY'] and recipient.status != 'DELIVERED' %}
+      <form method="post" class="mt-2" action="{{ url_for('admin.update_bulk_destination', order_id=order.id, index=loop.index0) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if recipient.status == 'PENDING' %}
+        <button class="btn btn-outline btn-sm" name="status" value="OUT_FOR_DELIVERY">Mark out for delivery</button>
+        {% elif recipient.status == 'OUT_FOR_DELIVERY' %}
+        <button class="btn btn-outline btn-sm" name="status" value="DELIVERED">Mark delivered</button>
+        <button class="btn btn-outline btn-sm" name="status" value="DELIVERY_ATTEMPTED">Record failed delivery</button>
+        {% else %}
+        <a href="{{ url_for('admin.bulk_exceptions', order_id=order.id) }}">Open exception</a>
+        {% endif %}
+      </form>
+      {% endif %}
+    </section>
+    {% endfor %}
+  </div>
+</div>

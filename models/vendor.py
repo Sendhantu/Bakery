@@ -188,6 +188,7 @@ class PurchaseOrder(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     vendor_id = db.Column(db.Integer, db.ForeignKey("vendors.id"), nullable=False)
+    branch_id = db.Column(db.Integer, db.ForeignKey("branches.id"))
     status = db.Column(db.String(30), default="draft", nullable=False)
     order_date = db.Column(db.Date, default=lambda: utcnow().date(), nullable=False)
     expected_delivery_date = db.Column(db.Date)
@@ -213,11 +214,13 @@ class PurchaseOrder(db.Model):
         cascade="all, delete-orphan",
     )
     creator = db.relationship("User", foreign_keys=[created_by])
+    branch = db.relationship("Branch", foreign_keys=[branch_id])
 
     __table_args__ = (
         db.Index("idx_purchase_order_vendor", "vendor_id"),
         db.Index("idx_purchase_order_status", "status"),
         db.Index("idx_purchase_order_order_date", "order_date"),
+        db.Index("idx_purchase_order_branch", "branch_id"),
     )
 
     @property

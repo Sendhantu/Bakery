@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% block title %}Custom cake inquiry{% endblock %}
+{% block content %}
+<main class="page-wrap"><div class="container" style="max-width:42rem">
+<h1 class="section-title mb-2">Request a custom cake quote</h1>
+<form method="post" enctype="multipart/form-data" class="card card-body">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label class="form-group">Date needed<input class="form-control" type="date" min="{{ earliest }}" name="required_date" value="{{ request.form.get('required_date','') }}" required></label>
+  <label class="form-group">Servings<input class="form-control" type="number" min="1" max="1000" name="servings" value="{{ request.form.get('servings','') }}" required></label>
+  <label class="form-group">Budget<input class="form-control" name="budget" maxlength="80" value="{{ request.form.get('budget','') }}" required></label>
+  <label class="form-group">Design details<textarea class="form-control" name="brief" maxlength="2000" required>{{ request.form.get('brief','') }}</textarea></label>
+  <label class="form-group">Reference photo (optional)<input class="form-control" type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>
+  <button class="btn btn-primary" type="submit">Send design brief</button>
+</form>
+</div></main>
+{% endblock %}

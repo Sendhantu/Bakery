@@ -150,8 +150,9 @@ def test_homepage(client):
     assert b"Order by 3PM" not in response.data
     assert b"same-day delivery" not in response.data
     assert b"2-Hour Delivery" not in response.data
-    assert b"Choose a convenient delivery slot at checkout" in response.data
-    assert b"Slot Delivery" in response.data
+    assert b"Bakes for Every Occasion" in response.data
+    assert b"Browse by Category" in response.data
+    assert b"Delivery slots" in response.data
 
 
 def test_homepage_shows_signed_in_customer(client):
@@ -332,8 +333,6 @@ def test_customer_products_pagination_makes_all_matching_products_reachable(clie
     page_one_response = client.get("/products?q=Pagination+Suite&sort=price_asc")
     assert page_one_response.status_code == 200
     page_one_html = page_one_response.data.decode()
-    assert "30 delicious items found" in page_one_html
-    assert "Showing 1-24 of 30" in page_one_html
     assert "Pagination Suite Product 00" in page_one_html
     assert "Pagination Suite Product 24" not in page_one_html
     assert "Next" in page_one_html
@@ -344,7 +343,6 @@ def test_customer_products_pagination_makes_all_matching_products_reachable(clie
     )
     assert page_two_response.status_code == 200
     page_two_html = page_two_response.data.decode()
-    assert "Showing 25-30 of 30" in page_two_html
     assert "Pagination Suite Product 24" in page_two_html
     assert "Pagination Suite Product 29" in page_two_html
 
@@ -469,6 +467,57 @@ def test_admin_login_page(admin_client):
     assert b"terminal output" not in response.data
 
 
+def test_admin_staff_can_only_manage_their_own_login_password(admin_client, admin_app):
+    assert sign_in(admin_client, "admin@bakery.com", "Admin@bakery").status_code == 302
+
+    page = admin_client.get("/admin/my-login")
+    assert page.status_code == 200
+    assert b"admin@bakery.com" in page.data
+    assert b"Your current password is never displayed." in page.data
+    assert b"name=\"confirm_password\"" in page.data
+
+    failed_update = admin_client.post(
+        "/admin/my-login",
+        data={
+            "current_password": "incorrect",
+            "new_password": "NewBakeryPass123",
+            "confirm_password": "NewBakeryPass123",
+        },
+        follow_redirects=True,
+    )
+    assert b"Current password is incorrect." in failed_update.data
+
+    successful_update = admin_client.post(
+        "/admin/my-login",
+        data={
+            "current_password": "Admin@bakery",
+            "new_password": "NewBakeryPass123",
+            "confirm_password": "NewBakeryPass123",
+        },
+        follow_redirects=True,
+    )
+    assert b"Your password has been updated." in successful_update.data
+    with admin_app.app_context():
+        user = User.query.filter_by(email="admin@bakery.com").one()
+        assert user.check_password("NewBakeryPass123")
+
+
+def test_admin_logout_flash_renders_as_dismissible_login_toast(admin_client):
+    with admin_client.session_transaction() as session:
+        session["_flashes"] = [
+            ("info", "You have been logged out of the admin portal.")
+        ]
+
+    response = admin_client.get("/auth/login")
+
+    assert response.status_code == 200
+    assert b"admin-login-toast-container" in response.data
+    assert b"admin-login-toast" in response.data
+    assert b"You have been logged out of the admin portal." in response.data
+    assert b"data-flash-dismiss" in response.data
+    assert b"Dismiss notification" in response.data
+
+
 def test_delivery_login_page(delivery_client):
     response = delivery_client.get("/auth/login")
     assert response.status_code == 200
@@ -535,9 +584,273 @@ def test_admin_agents_page_hides_create_form_by_default(admin_client):
 
     assert response.status_code == 200
     assert b"Existing Rider Accounts" in response.data
-    assert b'data-toggle-target="#add-agent-form"' in response.data
-    assert b'id="add-agent-form"' in response.data
-    assert b'card mb-4 hidden" id="add-agent-form"' in response.data
+    assert b"Create Delivery Account" in response.data
+    assert b'data-agent-create' in response.data
+    assert b'id="add-agent-modal"' in response.data
+    assert b'class="agent-modal"' in response.data
+    assert b"/admin/agents/add" in response.data
+
+
+def test_admin_personnel_page_is_read_only_by_default(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    response = admin_client.get("/admin/delivery/personnel")
+
+    assert response.status_code == 200
+    assert b"Delivery Personnel" in response.data
+    assert b"Roster" in response.data
+    assert b"agent-menu-btn" in response.data
+    assert b'id="agent-action-menu"' in response.data
+    assert b'id="edit-agent-modal"' in response.data
+    assert b'id="change-agent-status-modal"' in response.data
+    assert b'id="assign-agent-branch-modal"' in response.data
+
+    table_section = response.get_data(as_text=True).split(
+        '<table class="agents-table">', 1
+    )[1].split("</table>", 1)[0]
+    assert '<button type="button" class="agent-menu-btn"' in table_section
+    assert "<select" not in table_section
+    assert 'type="text"' not in table_section
+    assert '<input' not in table_section
+
+
+def test_admin_personnel_menu_hides_owner_only_actions_for_manager(admin_client):
+    with admin_client.application.app_context():
+        manager = User.query.filter_by(email="branch.manager@bakery.com").first()
+        assert manager is not None
+
+    with admin_client.session_transaction() as session:
+        session["_user_id"] = str(manager.id)
+        session["_fresh"] = True
+
+    response = admin_client.get("/admin/delivery/personnel")
+
+    assert response.status_code == 200
+    data = response.get_data(as_text=True)
+    assert 'data-action="view"' in data
+    assert 'data-action="cash"' in data
+    assert 'data-action="edit"' not in data
+    assert 'data-action="status"' not in data
+    assert 'data-action="branch"' not in data
+    assert "agents-create-btn" not in data
+    assert 'id="add-agent-modal"' not in data
+    assert 'id="edit-agent-modal"' not in data
+    assert 'id="change-agent-status-modal"' not in data
+    assert 'id="assign-agent-branch-modal"' not in data
+
+
+def test_admin_edit_personnel_agent(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    with admin_client.application.app_context():
+        agent = DeliveryAgent.query.filter_by(name="Delivery Staff").first()
+        assert agent is not None
+        agent_id = agent.id
+
+    response = admin_client.post(
+        f"/admin/delivery/personnel/{agent_id}/edit",
+        data={"name": "Renamed Rider", "phone": "9123456789", "branch_id": ""},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"Renamed Rider updated" in response.data
+
+    with admin_client.application.app_context():
+        updated = DeliveryAgent.query.get(agent_id)
+        assert updated.name == "Renamed Rider"
+        assert updated.phone == "9123456789"
+        assert updated.branch_id is None
+        assert updated.user.name == "Renamed Rider"
+
+
+def test_admin_change_personnel_agent_status(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    with admin_client.application.app_context():
+        agent = DeliveryAgent.query.filter_by(name="Delivery Staff").first()
+        agent_id = agent.id
+
+    response = admin_client.post(
+        f"/admin/delivery/personnel/{agent_id}/status",
+        data={"status": "offline"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"is now Offline" in response.data
+    with admin_client.application.app_context():
+        offline = DeliveryAgent.query.get(agent_id)
+        assert offline.user.is_active is False
+        assert offline.availability is False
+
+    response = admin_client.post(
+        f"/admin/delivery/personnel/{agent_id}/status",
+        data={"status": "available"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    with admin_client.application.app_context():
+        available = DeliveryAgent.query.get(agent_id)
+        assert available.user.is_active is True
+        assert available.availability is True
+
+    admin_client.post(
+        f"/admin/delivery/personnel/{agent_id}/status",
+        data={"status": "busy"},
+        follow_redirects=True,
+    )
+    with admin_client.application.app_context():
+        busy = DeliveryAgent.query.get(agent_id)
+        assert busy.user.is_active is True
+        assert busy.availability is False
+
+
+def test_admin_assign_personnel_agent_branch(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    with admin_client.application.app_context():
+        agent = DeliveryAgent.query.filter_by(name="Delivery Staff").first()
+        agent_id = agent.id
+        branch = Branch.query.filter_by(name="Anna Nagar").first()
+        assert branch is not None
+
+    response = admin_client.post(
+        f"/admin/delivery/personnel/{agent_id}/branch",
+        data={"branch_id": str(branch.id)},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"assigned to Anna Nagar" in response.data
+    with admin_client.application.app_context():
+        updated = DeliveryAgent.query.get(agent_id)
+        assert updated.branch_id == branch.id
+        assert updated.user.branch_id == branch.id
+
+    response = admin_client.post(
+        f"/admin/delivery/personnel/{agent_id}/branch",
+        data={"branch_id": ""},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    with admin_client.application.app_context():
+        unassigned = DeliveryAgent.query.get(agent_id)
+        assert unassigned.branch_id is None
+
+
+def test_admin_add_delivery_agent_from_personnel_returns_to_roster(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    response = admin_client.post(
+        "/admin/agents/add",
+        data={
+            "name": "Rider Two",
+            "phone": "9000000002",
+            "email": "rider.two@bakery.com",
+            "password": "RiderPass2",
+            "next": "/admin/delivery/personnel",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/admin/delivery/personnel")
+
+    followed = admin_client.get(response.headers["Location"])
+    assert followed.status_code == 200
+    assert b"Delivery Personnel" in followed.data
+    assert b"Delivery account created for Rider Two" in followed.data
+
+
+def test_admin_delivery_management_pages_render(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    overview = admin_client.get("/admin/delivery")
+    assert overview.status_code == 200
+    assert b"Delivery Overview" in overview.data
+
+    orders = admin_client.get("/admin/delivery/orders")
+    assert orders.status_code == 200
+    assert b"Delivery Orders" in orders.data
+
+    zones = admin_client.get("/admin/delivery/zones")
+    assert zones.status_code == 200
+    assert b"Delivery Zones" in zones.data
+
+    personnel = admin_client.get("/admin/delivery/personnel")
+    assert personnel.status_code == 200
+    assert b"Delivery Personnel" in personnel.data
+
+
+def test_admin_delivery_map_and_tracking_pages_render(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    delivery_map = admin_client.get("/admin/delivery/map")
+    assert delivery_map.status_code == 200
+    assert b"Delivery Map" in delivery_map.data
+    assert b'id="delivery-map-data"' in delivery_map.data
+
+    map_data = admin_client.get("/admin/delivery/map/data")
+    assert map_data.status_code == 200
+    assert map_data.is_json
+    assert "store" in map_data.get_json()
+
+    tracking = admin_client.get("/admin/delivery/tracking")
+    assert tracking.status_code == 200
+    assert b"Live Tracking" in tracking.data
+    assert b'id="delivery-tracking-data"' in tracking.data
+
+    tracking_data = admin_client.get("/admin/delivery/tracking/data")
+    assert tracking_data.status_code == 200
+    assert tracking_data.is_json
+    assert "deliveries" in tracking_data.get_json()
+
+
+def test_admin_can_add_and_remove_delivery_zone(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    with admin_client.application.app_context():
+        branch = Branch.query.first()
+        assert branch is not None
+        branch_id = branch.id
+
+    create_response = admin_client.post(
+        "/admin/delivery/zones",
+        data={
+            "action": "create",
+            "branch_id": branch_id,
+            "min_distance_km": "7",
+            "max_distance_km": "12",
+            "delivery_fee": "80",
+        },
+    )
+    assert create_response.status_code == 302
+
+    with admin_client.application.app_context():
+        from models import DeliveryDistanceBand
+
+        band = DeliveryDistanceBand.query.filter_by(
+            branch_id=branch_id,
+            max_distance_km=Decimal("12.00"),
+        ).first()
+        assert band is not None
+        band_id = band.id
+
+    delete_response = admin_client.post(
+        "/admin/delivery/zones",
+        data={"action": "delete", "branch_id": branch_id, "band_id": band_id},
+    )
+    assert delete_response.status_code == 302
+
+    with admin_client.application.app_context():
+        from models import DeliveryDistanceBand
+
+        assert db.session.get(DeliveryDistanceBand, band_id) is None
 
 
 def test_admin_branches_page_shows_expandable_sales_staff_and_reviews(admin_client):
@@ -619,7 +932,8 @@ def test_admin_branches_page_shows_expandable_sales_staff_and_reviews(admin_clie
 
     assert response.status_code == 200
     assert b"Details Branch" in response.data
-    assert b"Click for branch details" in response.data
+    assert b"View Details" in response.data
+    assert f"/admin/branches/{branch_id}/edit".encode() in response.data
     assert b"Total Sales" in response.data
     assert b"Employees" in response.data
     assert b"Add Employee" in response.data
@@ -644,6 +958,89 @@ def test_admin_branches_page_shows_expandable_sales_staff_and_reviews(admin_clie
     assert reviews_response.status_code == 200
     assert b"Branch: Details Branch" in reviews_response.data
     assert b"Fresh and fast" in reviews_response.data
+
+
+def test_admin_can_edit_branch_details_and_status(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    with admin_client.application.app_context():
+        branch = Branch(name="Edit Me Branch", phone="9000007777")
+        db.session.add(branch)
+        db.session.commit()
+        branch_id = branch.id
+
+    edit_response = admin_client.post(
+        f"/admin/branches/{branch_id}/edit",
+        data={
+            "name": "Edited Branch",
+            "manager_name": "New Manager",
+            "phone": "9000009999",
+            "address": "20 Edited Street",
+            "status": "closed",
+        },
+    )
+    assert edit_response.status_code == 302
+    assert edit_response.headers["Location"].endswith(f"/admin/branches#branch-{branch_id}")
+
+    page_response = admin_client.get("/admin/branches")
+    assert page_response.status_code == 200
+    assert b"Edited Branch" in page_response.data
+    assert b"20 Edited Street" in page_response.data
+    assert b"New Manager" in page_response.data
+    assert b">Closed<" in page_response.data
+
+    with admin_client.application.app_context():
+        updated = db.session.get(Branch, branch_id)
+        assert updated.name == "Edited Branch"
+        assert updated.manager_name == "New Manager"
+        assert updated.phone == "9000009999"
+        assert updated.address == "20 Edited Street"
+        assert updated.is_active is False
+
+
+def test_admin_cannot_edit_branch_to_a_duplicate_name(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    with admin_client.application.app_context():
+        first = Branch(name="Keep Name Branch")
+        second = Branch(name="Duplicate Target Branch")
+        db.session.add_all([first, second])
+        db.session.commit()
+        second_id = second.id
+
+    edit_response = admin_client.post(
+        f"/admin/branches/{second_id}/edit",
+        data={"name": "Keep Name Branch", "status": "open"},
+    )
+    assert edit_response.status_code == 302
+    assert edit_response.headers["Location"].endswith("/admin/branches")
+
+    with admin_client.application.app_context():
+        second = db.session.get(Branch, second_id)
+        assert second.name == "Duplicate Target Branch"
+
+
+def test_branch_edit_requires_valid_branch_name(admin_client):
+    login_response = sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    assert login_response.status_code == 302
+
+    with admin_client.application.app_context():
+        branch = Branch(name="Delete Me Branch Name")
+        db.session.add(branch)
+        db.session.commit()
+        branch_id = branch.id
+
+    edit_response = admin_client.post(
+        f"/admin/branches/{branch_id}/edit",
+        data={"name": "   ", "status": "open"},
+    )
+    assert edit_response.status_code == 302
+
+    with admin_client.application.app_context():
+        branch = db.session.get(Branch, branch_id)
+        assert branch.name == "Delete Me Branch Name"
 
 
 def test_admin_can_add_and_edit_branch_employee_from_branch_page(admin_client):

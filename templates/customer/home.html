@@ -2,289 +2,355 @@
 
 {% block title %}{{ bakery_name }} — Freshly Baked Happiness{% endblock %}
 {% block meta_description %}Handcrafted cakes, pastries, and breads at {{ bakery_name }}. Same-day delivery, custom designs, and eggless options in {{ store_details.city }}.{% endblock %}
+{% block theme_color %}#FAF7F2{% endblock %}
+{% block body_class %} class="customer-home"{% endblock %}
+{% block head %}
+  {{ super() }}
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/customer-home.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/customer-home-nav.css') }}">
+{% endblock %}
 
 {% block content %}
-{% set hero_product = featured[0] if featured else None %}
+{% set hero_product = featured[0] if featured else (best_sellers[0] if best_sellers else None) %}
+{% set featured_ids = best_sellers[:4]|map(attribute='id')|list %}
+{% set more_products = fresh_bakes|rejectattr('id', 'in', featured_ids)|rejectattr('category.name', 'equalto', 'Party Add-ons')|list %}
+{% set customer_reviews = reviews|selectattr('comment')|list %}
 
-<!-- HERO -->
-<section class="hero">
-  <div class="container">
-    <div class="page-grid page-grid-hero">
-      <div class="hero-content fade-up">
-        <div class="hero-kicker mb-3">
-          🌟 Artisan Baked Fresh Daily
-        </div>
-        {% if current_user.is_authenticated and current_user.role == 'customer' %}
-        <div class="hero-kicker mb-3">
-          👤 Signed in as {{ current_user.name.split()[0] }}
-        </div>
-        {% endif %}
-        <h1 class="hero-title">
-          Every Occasion<br>Deserves <em>Perfect</em><br>Bakes
-        </h1>
-        <p class="hero-subtitle">
-          Handcrafted cakes, pastries, and breads made with love. 
-          From birthday cakes to wedding tiers — we bake your stories.
-        </p>
-        <div class="flex gap-2 flex-wrap">
-          <a href="{{ url_for('customer.products') }}" class="btn btn-caramel btn-lg">
-            <i class="fa-solid fa-shop"></i> Shop Now
-          </a>
-          {% if current_user.is_authenticated %}
-          <a href="{{ url_for('customer.order_history') }}" class="btn btn-lg btn-hero-ghost">
-            📦 Track Orders
-          </a>
-          {% else %}
-          <a href="{{ url_for('customer.products', occasion='custom') }}" class="btn btn-lg btn-hero-ghost">
-            ✨ Custom Cakes
-          </a>
-          {% endif %}
-          <a href="{{ url_for('customer.products', occasion='birthday') }}" class="btn btn-lg btn-hero-ghost">
-            🎂 Birthday Cakes
-          </a>
-        </div>
-        <p class="hero-highlight">Choose a convenient delivery slot at checkout. Fresh bakes, hand-delivered with care.</p>
-        <div class="hero-badges">
-          <span class="hero-badge">⚡ Choose Delivery Slot</span>
-          <span class="hero-badge">🌿 Fresh Ingredients</span>
-          <span class="hero-badge">🥚 Eggless Options</span>
-        </div>
-      </div>
-      <div class="hero-visual fade-up fade-up-2">
-        <div class="hero-visual-wrap">
-          <div class="hero-visual-glow" aria-hidden="true"></div>
-          <div class="hero-visual-card">
-            <img src="{{ hero_product.image_src if hero_product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=1200&q=80' }}"
-                 alt="{{ hero_product.name if hero_product else 'Signature celebration cake' }}"
-                 fetchpriority="high" decoding="async"
-                 width="1200" height="1500"
-                 style="--product-image-fit: {{ hero_product.image_object_fit if hero_product else 'cover' }}; --product-image-position: {{ hero_product.image_object_position if hero_product else 'center center' }};"
-                 data-fallback-src="{{ hero_product.fallback_image_src if hero_product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=1200&q=80' }}">
-            <div class="hero-visual-caption">
-              <div class="hero-visual-caption-kicker">Today’s Signature Bake</div>
-              <div class="hero-visual-caption-title">{{ hero_product.name if hero_product else 'Fresh Celebration Cakes' }}</div>
-            </div>
+<div class="home-page">
+  <section class="hero" aria-labelledby="home-title">
+    <div class="container">
+      <div class="home-hero-grid">
+        <div class="hero-content">
+          <p class="hero-eyebrow">Small-batch bakes from {{ store_details.city }}</p>
+          <h1 class="hero-title" id="home-title">
+            <span>Freshly baked</span> <span><em>happiness</em>,</span> <span>delivered.</span>
+          </h1>
+          <p class="hero-subtitle">Cakes for celebrations, pastries for every day.</p>
+          <div class="hero-cta">
+            <a href="{{ url_for('customer.products') }}" class="btn btn-caramel btn-lg">Shop Now</a>
+            <a href="{{ url_for('customer.custom_cake') }}" class="btn btn-lg btn-hero-ghost">Explore Custom Cakes</a>
           </div>
+          <form class="hero-pincode" data-pincode-form novalidate>
+            <label class="hero-pincode-label" for="hero-pincode">Check delivery availability</label>
+            <div class="hero-pincode-row">
+              <input id="hero-pincode" name="pincode" class="hero-pincode-input" type="text"
+                     inputmode="numeric" pattern="[1-9][0-9]{5}" maxlength="6"
+                     placeholder="Enter 6-digit pincode" aria-label="Delivery pincode" aria-describedby="hero-pincode-status"
+                     autocomplete="postal-code" required>
+              <button type="submit" class="btn btn-caramel hero-pincode-btn">Check</button>
+            </div>
+            <p class="hero-pincode-msg" id="hero-pincode-status" data-pincode-msg role="status"></p>
+          </form>
+          <form method="post" data-hero-pickup hidden action="{{ url_for('customer.cart_preferences') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-hero-ghost btn-sm" name="method" value="PICKUP">Choose store pickup</button>
+          </form>
         </div>
+        <figure class="hero-visual-card">
+          <img src="{{ url_for('static', filename='images/home-signature-bake.webp') }}"
+               alt="Chocolate dessert topped with a strawberry rose and mint"
+               fetchpriority="high" decoding="async" width="1402" height="1122">
+          <figcaption class="hero-visual-caption">
+            <span class="hero-visual-caption-kicker">Signature Bake</span>
+            <span class="hero-visual-caption-title">Fresh celebration cakes</span>
+          </figcaption>
+          {% if hero_product %}
+          <a class="hero-visual-link" href="{{ url_for('customer.product_detail', product_id=hero_product.id) }}"
+             aria-label="View featured bake, {{ hero_product.name }}"></a>
+          {% endif %}
+        </figure>
       </div>
     </div>
-  </div>
-</section>
+  </section>
 
-<section class="home-trust-strip">
-  <div class="container">
-    <div class="home-trust-grid">
-      <div class="home-trust-card">
-        <span class="home-trust-card-icon">⭐</span>
-        <div>
-          <div class="home-trust-card-value">4.8/5 Rating</div>
-          <div class="home-trust-card-label">Loved by regulars</div>
-        </div>
-      </div>
-      <div class="home-trust-card">
-        <span class="home-trust-card-icon">🚚</span>
-        <div>
-          <div class="home-trust-card-value">Slot Delivery</div>
-          <div class="home-trust-card-label">Choose your checkout time</div>
-        </div>
-      </div>
-      <div class="home-trust-card">
-        <span class="home-trust-card-icon">🧈</span>
-        <div>
-          <div class="home-trust-card-value">Fresh Daily</div>
-          <div class="home-trust-card-label">No stale inventory</div>
-        </div>
-      </div>
-      <div class="home-trust-card">
-        <span class="home-trust-card-icon">🔒</span>
-        <div>
+  <div class="home-discovery">
+    <section class="home-trust-strip" aria-label="Bakery benefits">
+      <ul class="container home-trust-grid">
+        <li class="home-trust-card">
+          <span class="home-trust-card-icon" aria-hidden="true"><i class="fa-solid fa-bread-slice"></i></span>
+          <div class="home-trust-card-value">Freshly Baked Daily</div>
+        </li>
+        <li class="home-trust-card">
+          <span class="home-trust-card-icon" aria-hidden="true"><i class="fa-solid fa-truck-fast"></i></span>
+          <div class="home-trust-card-value">Flexible Delivery Slots</div>
+        </li>
+        <li class="home-trust-card">
+          <span class="home-trust-card-icon" aria-hidden="true"><i class="fa-solid fa-lock"></i></span>
           <div class="home-trust-card-value">Secure Checkout</div>
-          <div class="home-trust-card-label">Safe payments &amp; data</div>
+        </li>
+      </ul>
+    </section>
+
+    {% if categories %}
+    <section class="home-section home-categories" aria-labelledby="home-categories-title">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title" id="home-categories-title">Browse by Category</h2>
+            <p class="section-subtitle">Find the right bake for your table.</p>
+          </div>
+          <a href="{{ url_for('customer.products') }}" class="section-head-link">View all categories <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="home-category-cards">
+          {% for category in categories %}
+          <a class="home-category-card" href="{{ url_for('customer.products', category=category.id) }}">
+            <img src="{{ category.image_src }}" alt="" loading="lazy" decoding="async" width="420" height="300"
+                 data-fallback-src="{{ category.fallback_image_src }}">
+            <span class="home-category-card-label">
+              {{ category.name }}
+              <span class="home-category-arrow" aria-hidden="true">→</span>
+            </span>
+          </a>
+          {% endfor %}
         </div>
       </div>
-    </div>
-  </div>
-</section>
+    </section>
+    {% endif %}
 
-<!-- AI ASSISTANT -->
-<section class="home-section home-section--white" id="ai-assistant">
-  <div class="container">
-    {% set ai_next = ((request.full_path if request.query_string else request.path) ~ '#ai-assistant') %}
-    {% set ai_login_url = url_for('auth.login', next=ai_next) %}
-    {% set ai_register_url = url_for('auth.register', next=ai_next) %}
-    {% if not current_user.is_authenticated or current_user.role != 'customer' %}
-    {% set ai_auth_title = 'Need help picking the perfect bake?' %}
-    {% include 'customer/_ai_login_prompt.html' %}
-    {% else %}
-    <div class="ai-panel" data-ai-chat data-ai-endpoint="{{ url_for('customer.ai_recommend') }}" data-ai-surface="home">
-      <div class="ai-panel-header">
-        <div>
-          <p class="section-kicker">AI Bakery Assistant</p>
-          <h2 class="section-title">Need help picking the perfect bake?</h2>
-          <p class="section-subtitle">Ask SweetCrumbs AI about cakes, eggless options, custom orders, or gifts.</p>
+    {% if offers %}
+    <section class="home-offers" aria-labelledby="home-offers-title">
+      <div class="container">
+        <h2 class="section-title" id="home-offers-title">Current offers</h2>
+        <div class="offers-grid">
+          {% for offer in offers[:3] %}
+          <article class="offer-card">
+            <span class="offer-card-icon" aria-hidden="true"><i class="{{ offer.icon }}"></i></span>
+            <div class="offer-card-body">
+              <h3 class="offer-card-headline">{{ offer.headline }}</h3>
+              {% if offer.sub %}<p class="offer-card-sub">{{ offer.sub }}</p>{% endif %}
+              {% if offer.code %}<p class="offer-card-code">Code <strong>{{ offer.code }}</strong></p>
+              <form method="post" action="{{ url_for('customer.cart_preferences') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button name="offer" value="{{ offer.code }}" class="btn btn-outline btn-sm">Use offer</button>
+              </form>{% endif %}
+            </div>
+          </article>
+          {% endfor %}
         </div>
-        <span class="ai-panel-badge">Fast recommendations</span>
       </div>
-
-      <form class="ai-panel-form" data-ai-chat-form>
-        <input id="home-ai-query" class="form-control" type="text"
-          placeholder="E.g. chocolate birthday cake under ₹800, eggless gift box, savoury breads"
-          data-ai-chat-input autocomplete="off" />
-        <button id="home-ai-submit" class="btn btn-caramel" type="submit" data-ai-chat-submit>Ask AI</button>
-      </form>
-
-      <div id="home-ai-response" class="ai-panel-response ai-chat-log" data-ai-chat-log aria-live="polite">
-        <div class="ai-panel-note" data-ai-chat-empty>Type your bakery question above and get personalized product suggestions instantly.</div>
-      </div>
-    </div>
+    </section>
     {% endif %}
   </div>
-</section>
 
-<!-- CATEGORIES -->
-<section class="home-section home-section--white">
-  <div class="container">
-    <h2 class="section-title text-center">Browse by Category</h2>
-    <p class="section-subtitle text-center">Fresh baked delights across every taste</p>
-    <div class="home-category-grid">
-      {% for cat in categories %}
-      <a href="{{ url_for('customer.products', category=cat.id) }}" class="home-category-pill">
-        <span class="home-category-pill-icon" aria-hidden="true">{{ cat.icon }}</span>
-        <span class="home-category-pill-label">{{ cat.name }}</span>
-      </a>
-      {% endfor %}
-    </div>
-  </div>
-</section>
-
-<!-- FEATURED PRODUCTS -->
-<section class="home-section">
-  <div class="container">
-    <div class="flex justify-between items-center mb-3">
-      <div>
-        <h2 class="section-title">Featured Bakes</h2>
-        <p class="section-subtitle">Our most loved creations</p>
-      </div>
-      <a href="{{ url_for('customer.products') }}" class="btn btn-outline">View All →</a>
-    </div>
-    <div class="product-grid">
-      {% for product in featured %}
-      <div class="product-card fade-up fade-up-{{ loop.index % 3 + 1 }}">
-        <div class="product-img-wrap">
-          <img src="{{ product.image_src }}"
-               alt="{{ product.name }}" class="product-card-img" loading="lazy" decoding="async"
-               style="--product-image-fit: {{ product.image_object_fit }}; --product-image-position: {{ product.image_object_position }};"
-               data-fallback-src="{{ product.fallback_image_src }}">
-          <span class="badge stock-badge
-            {% if product.stock_status == 'in_stock' %}badge-green
-            {% elif product.stock_status == 'few_left' %}badge-orange
-            {% else %}badge-red{% endif %}">
-            {% if product.stock_status == 'in_stock' %}In Stock
-            {% elif product.stock_status == 'few_left' %}Few Left
-            {% else %}Out of Stock{% endif %}
-          </span>
-          {% if product.is_eggless %}
-          <span class="badge eggless-badge badge-green">🌿 Eggless</span>
-          {% endif %}
-          {% if current_user.is_authenticated %}
-          <a href="{{ url_for('customer.toggle_wishlist', product_id=product.id) }}"
-             class="wish-btn{% if product.is_eggless %} wish-btn--offset{% endif %}" aria-label="Add {{ product.name }} to wishlist">❤️</a>
-          {% endif %}
+  {% if best_sellers %}
+  <section class="home-section home-bestsellers" aria-labelledby="home-bestsellers-title">
+    <div class="container">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title" id="home-bestsellers-title">{{ 'Bestsellers' if has_sales else 'Featured Bakes' }}</h2>
+          {% if has_sales %}<p class="section-subtitle">Customer favourites, based on completed orders.</p>{% endif %}
         </div>
-        <div class="product-card-body">
-          <div class="product-card-meta-row">
-            <div class="badge badge-brown product-category-badge">{{ product.category.name }}</div>
-            <span class="product-card-meta-text">Fresh today</span>
-          </div>
-          <h3 class="product-card-title">{{ product.name }}</h3>
-          <div class="flex items-center gap-1 mb-2">
-            <span class="stars">
-              {% for i in range(5) %}
-                {% if i < product.avg_rating|int %}★{% else %}☆{% endif %}
-              {% endfor %}
-            </span>
-            <span class="text-sm text-muted">({{ product.reviews.count() }})</span>
-          </div>
-          <p class="product-card-text">
-            {{ product.description[:80] }}{% if product.description|length > 80 %}…{% endif %}
-          </p>
-          <div class="product-card-footer">
-            <span class="product-price">₹{{ product.current_price|int }}</span>
-            <div class="product-card-actions">
-              <a href="{{ url_for('customer.product_detail', product_id=product.id) }}" class="btn btn-outline btn-sm">Details</a>
-              {% if product.stock_status != 'out_of_stock' %}
-              <form method="POST" action="{{ url_for('customer.add_to_cart') }}" class="inline-form">
+        <a href="{{ url_for('customer.products') }}" class="section-head-link">Shop all <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="bs-grid">
+        {% for product in best_sellers[:4] %}
+        {% set review_count = product.review_count or 0 %}
+        <article class="bs-card">
+          <a href="{{ url_for('customer.product_detail', product_id=product.id) }}" class="bs-media">
+            <img src="{{ product.image_src }}" alt="{{ product.name }}" class="bs-img" loading="lazy" decoding="async"
+                 width="480" height="360"
+                 style="--product-image-fit: {{ product.image_object_fit }}; --product-image-position: {{ product.image_object_position }};"
+                 data-fallback-src="{{ product.fallback_image_src }}">
+            {% if product.stock_status == 'out_of_stock' %}<span class="bs-badge bs-badge--sold">Sold out</span>
+            {% elif product.stock_status == 'few_left' %}<span class="bs-badge bs-badge--low">Only {{ product.total_stock }} left</span>{% endif %}
+          </a>
+          <div class="bs-body">
+            <h3 class="bs-title"><a href="{{ url_for('customer.product_detail', product_id=product.id) }}">{{ product.name }}</a></h3>
+            {% if review_count %}
+            <div class="bs-rating" aria-label="Rated {{ product.avg_rating }} out of 5 from {{ review_count }} reviews">
+              <span class="stars" aria-hidden="true">{% for i in range(5) %}{% if i < product.avg_rating|int %}★{% else %}☆{% endif %}{% endfor %}</span>
+              <span class="bs-rating-count">({{ review_count }})</span>
+            </div>
+            {% endif %}
+            <div class="bs-footer">
+              <span class="bs-price">₹{{ '%g'|format(product.card_price) }}{% if product.card_variant %} · {{ product.card_variant.name }}{% endif %}</span>
+              {% if product.card_variant and product.multiple_sizes %}<a class="btn btn-caramel btn-sm" href="{{ url_for('customer.product_detail', product_id=product.id) }}">Choose size</a>
+              {% elif product.card_variant %}
+              <form method="POST" action="{{ url_for('customer.add_to_cart') }}" class="bs-add-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="product_id" value="{{ product.id }}">
-                <input type="hidden" name="variant_id" value="{{ product.variants.first().id if product.variants.first() else '' }}">
+                <input type="hidden" name="variant_id" value="{{ product.card_variant.id }}">
                 <input type="hidden" name="quantity" value="1">
-                <button class="btn btn-primary btn-sm">🛒</button>
+                <button class="btn btn-caramel btn-sm bs-add" aria-label="Add {{ product.name }} to cart">Add to Cart</button>
               </form>
-              {% endif %}
+              {% else %}<span class="bs-availability">Out of stock</span>{% endif %}
             </div>
           </div>
+        </article>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if more_products %}
+  <section class="home-section home-more-products" aria-labelledby="home-more-products-title">
+    <div class="container">
+      <div class="section-head">
+        <h2 class="section-title" id="home-more-products-title">More Bakes to Try</h2>
+      </div>
+      <div class="fresh-row">
+        {% for product in more_products[:4] %}
+        <a class="fresh-card" href="{{ url_for('customer.product_detail', product_id=product.id) }}"
+           aria-labelledby="home-more-product-{{ product.id }}">
+          <div class="fresh-body">
+            <h3 class="fresh-title" id="home-more-product-{{ product.id }}">{{ product.name }}</h3>
+            {% if product.category or product.is_eggless %}
+            <p class="home-product-note">{% if product.category %}{{ product.category.name }}{% endif %}{% if product.category and product.is_eggless %} · {% endif %}{% if product.is_eggless %}Eggless{% endif %}</p>
+            {% endif %}
+            {% if product.description %}<p class="home-product-description">{{ product.description|truncate(120) }}</p>{% endif %}
+            <span class="home-product-action" aria-hidden="true">View product →</span>
+          </div>
+        </a>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if occasions %}
+  {% set occasion_icons = {
+    'Birthday': 'M5 13h14v8H5z M5 16c2 2 3 2 5 0 1 2 3 2 4 0 2 2 3 2 5 0 M8 13V9m4 4V9m4 4V9M8 6V5m4 1V4m4 2V5M3 21h18',
+    'Wedding': 'M13 17a5.5 5.5 0 1 1 0-5 M11 13a5.5 5.5 0 1 1 0 5 M15 9l-2-3 2-3h4l2 3-2 3 M13 6h8',
+    'Anniversary': 'M12 20 4.6 12.7a4.6 4.6 0 0 1 6.5-6.5l.9.9.9-.9a4.6 4.6 0 0 1 6.5 6.5L12 20Z',
+    'Baby Shower': 'M9 10h6l1 2v6a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-6l1-2Z M9 10V7h6v3m-5-3V5a2 2 0 0 1 4 0v2 M8 14h3m-3 3h3',
+    'Corporate': 'M4 8h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z M8 8V5h8v3 M3 13l9 2 9-2 M12 13v3'
+  } %}
+  <section class="home-section home-occasions" aria-labelledby="home-occasions-title">
+    <div class="container">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title" id="home-occasions-title">Bakes for Every Occasion</h2>
+          <p class="section-subtitle">A little something for every celebration.</p>
         </div>
       </div>
-      {% endfor %}
-    </div>
-  </div>
-</section>
-
-<!-- OCCASIONS SECTION -->
-<section class="home-section home-section--occasions">
-  <div class="container">
-    <h2 class="section-title text-center">Bakes for Every Occasion</h2>
-    <p class="section-subtitle text-center">Tell us the moment, we'll bake the magic</p>
-    <div class="home-occasion-grid">
-      {% for occ in occasions %}
-      <a href="{{ url_for('customer.products', occasion=occ.lower()) }}" class="home-occasion-card">
-        <span class="home-occasion-card-icon" aria-hidden="true">
-          {% if occ == 'Birthday' %}🎂
-          {% elif occ == 'Wedding' %}💍
-          {% elif occ == 'Anniversary' %}🌹
-          {% elif occ == 'Baby Shower' %}🍼
-          {% else %}🏢{% endif %}
-        </span>
-        <span class="home-occasion-card-label">{{ occ }}</span>
-      </a>
-      {% endfor %}
-    </div>
-  </div>
-</section>
-
-<!-- WHY US -->
-<section class="home-section home-section--white">
-  <div class="container">
-    <h2 class="section-title text-center">Why SweetCrumbs?</h2>
-    <div class="home-why-grid">
-      {% for item in [
-        ('🎨','Custom Designs','Tell us your vision, we bring it to life with edible art'),
-        ('⏰','On-Time Delivery','Guaranteed fresh delivery in your chosen time slot'),
-        ('🌿','Fresh & Natural','No preservatives. Real butter, real chocolate, real love'),
-        ('♻️','Eggless Options','Full range of egg-free bakes for every dietary need')
-      ] %}
-      <div class="home-why-card">
-        <div class="home-why-card-icon" aria-hidden="true">{{ item[0] }}</div>
-        <h3 class="home-why-card-title">{{ item[1] }}</h3>
-        <p class="home-why-card-text">{{ item[2] }}</p>
+      <div class="home-occasion-grid">
+        {% for occasion in occasions %}
+        <a href="{{ url_for('customer.products', occasion=occasion|lower) }}" class="home-occasion-card">
+          <svg class="home-occasion-card-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="{{ occasion_icons.get(occasion, occasion_icons['Corporate']) }}"/>
+          </svg>
+          <span class="home-occasion-card-label">{{ occasion }}</span>
+        </a>
+        {% endfor %}
       </div>
-      {% endfor %}
     </div>
-  </div>
-</section>
+  </section>
+  {% endif %}
 
-<!-- CTA SUBSCRIPTION -->
-<section class="home-cta-section">
-  <div class="container">
-    <div class="home-cta-banner">
+  <section class="home-section home-order-options" aria-labelledby="home-order-options-title">
+    <div class="container">
+      <div class="section-head">
+        <h2 class="section-title" id="home-order-options-title">Boxes, Gifts &amp; Group Orders</h2>
+      </div>
+      <div class="home-order-options-grid">
+        {% set order_options = [
+          ('Celebration Boxes', 'Choose your favourite pastries for a box of 6 or 12.', 'Build a box', 'customer.celebration_box'),
+          ('Gift Cards', 'Send a SweetCrumbs gift card by email so they can pick their own treat.', 'Choose a gift card', 'customer.gift_cards'),
+          ('Corporate Orders', 'Request a bakery order for an office event or team celebration.', 'Request a quote', 'customer.corporate_orders')
+        ] %}
+        {% for title, description, action, endpoint in order_options %}
+        <article class="home-order-option">
+          <h3>{{ title }}</h3>
+          <p>{{ description }}</p>
+          <a class="section-head-link" href="{{ url_for(endpoint) }}">{{ action }} <span aria-hidden="true">→</span></a>
+        </article>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  {% if customer_reviews %}
+  <section class="home-section home-reviews" aria-labelledby="home-reviews-title">
+    <div class="container">
+      <div class="section-head">
+        <h2 class="section-title" id="home-reviews-title">Customer Reviews</h2>
+      </div>
+      <div class="home-review-grid">
+        {% for review in customer_reviews %}
+        <figure class="home-review-card">
+          <div class="home-review-stars" role="img" aria-label="{{ review.rating }} out of 5 stars">{{ '★' * review.rating }}{{ '☆' * (5 - review.rating) }}</div>
+          <blockquote class="home-review-text">{{ review.comment|truncate(240) }}</blockquote>
+          <figcaption class="home-review-meta">
+            <span class="home-review-author">{{ review.author_name }}</span>
+            <a class="home-review-product" href="{{ url_for('customer.product_detail', product_id=review.product_id, _anchor='tab-reviews') }}">{{ review.product_name }}</a>
+          </figcaption>
+        </figure>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="home-custom-cta" aria-labelledby="home-custom-title">
+    <div class="container home-custom-cta-inner">
       <div>
-        <h2 class="home-cta-title">Join the Sweet Club 🌟</h2>
-        <p class="home-cta-text">Subscribe for exclusive discounts on every order. Monthly at ₹199 or Yearly at ₹1499. Save up to 15% on all orders!</p>
+        <h2 id="home-custom-title">A cake made for your moment.</h2>
+        <p>Share your idea and create a custom cake for your celebration.</p>
       </div>
-      <a href="{{ url_for('customer.subscription') }}" class="btn btn-lg btn-cta-cream">
-        Get Membership →
-      </a>
+      <a href="{{ url_for('customer.custom_cake') }}" class="btn btn-caramel btn-lg">Explore Custom Cakes</a>
     </div>
-  </div>
-</section>
+  </section>
+</div>
+{% endblock %}
 
+{% block scripts %}
+{{ super() }}
+<script>
+  (() => {
+    const form = document.querySelector('[data-pincode-form]');
+    if (!form) return;
+    const input = form.querySelector('.hero-pincode-input');
+    const msg = form.querySelector('[data-pincode-msg]');
+    const pinPattern = new RegExp(`^(?:${input.pattern})$`);
+    try {
+      const savedPin = localStorage.getItem('sweetcrumbs-pincode');
+      if (savedPin && pinPattern.test(savedPin)) input.value = savedPin;
+    } catch (_) { /* Continue when browser storage is unavailable. */ }
+
+    const pickup = document.querySelector('[data-hero-pickup]');
+    let checkNumber = 0;
+    input.addEventListener('input', () => {
+      checkNumber++;
+      pickup.hidden = true;
+      input.removeAttribute('aria-invalid');
+      msg.textContent = '';
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const pin = (input.value || '').trim();
+      if (!pinPattern.test(pin)) {
+        input.setAttribute('aria-invalid', 'true');
+        msg.textContent = 'Please enter a valid 6-digit pincode.';
+        msg.className = 'hero-pincode-msg is-error';
+        input.focus();
+        return;
+      }
+      try { localStorage.setItem('sweetcrumbs-pincode', pin); } catch (_) { /* Pincode can still be checked. */ }
+      msg.textContent = 'Checking delivery availability…';
+      msg.className = 'hero-pincode-msg';
+      const requestId = ++checkNumber;
+      try {
+        const response = await fetch({{ url_for('customer.delivery_availability')|tojson }} + '?pincode=' + encodeURIComponent(pin));
+        if (!response.ok) throw new Error();
+        const result = await response.json();
+        if (requestId !== checkNumber) return;
+        const check = {pincode: pin, serviceable: Boolean(result.serviceable), message: result.message || '', checkedAt: Date.now()};
+        try { localStorage.setItem('sweetcrumbs-delivery-check', JSON.stringify(check)); } catch (_) { /* UI still reports this check. */ }
+        pickup.hidden = result.serviceable || !result.pickup_available;
+        if (result.serviceable) {
+          msg.textContent = (result.message || 'Delivery is available') + ' Choose a slot at checkout.';
+          msg.className = 'hero-pincode-msg is-success';
+        } else {
+          msg.textContent = (result.message || 'Delivery is unavailable for this pincode.') + (result.pickup_available ? ' Pickup: ' + {{ (store_details.address_line1 ~ ', ' ~ store_details.address_line2 ~ ', ' ~ store_details.city ~ ' ' ~ store_details.pincode ~ ' · ' ~ store_details.hours)|tojson }} : '');
+          msg.className = 'hero-pincode-msg is-error';
+        }
+      } catch (_) {
+        if (requestId !== checkNumber) return;
+        msg.textContent = 'We could not check delivery right now. Availability will be confirmed at checkout.';
+        msg.className = 'hero-pincode-msg is-error';
+      }
+    });
+  })();
+</script>
 {% endblock %}

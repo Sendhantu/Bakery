@@ -1,0 +1,23 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Needs attention{% endblock %}
+{% block content %}
+<h1 class="section-title mb-3">Needs attention</h1>
+{% for order, reason, action in rows %}
+<div class="card card-body mb-2 flex justify-between gap-2 flex-wrap"><span><strong>#{{ order.order_number }}</strong> · {{ reason }}</span><a href="{{ action }}" class="btn btn-outline btn-sm">Open action</a></div>
+{% else %}<p>No matching exceptions at this branch.</p>{% endfor %}
+<h2 class="section-title mt-3">Shift handover</h2>
+{% for order in orders %}
+<details id="handover-{{ order.id }}" class="card card-body mb-2">
+  <summary>#{{ order.order_number }} · {{ order.status_label }} · {{ order.delivery_slot or '' }}</summary>
+  {% if order.status_note %}<p>Customer update · {{ order.status_note }}</p>{% endif %}
+  {% for history in order.status_history.filter_by(update_source='shift_handover').order_by(none).all()|reverse %}
+  <p class="mt-1">{{ history.internal_note }}</p>
+  {% endfor %}
+  <form method="post" action="{{ url_for('admin.save_handover_note', order_id=order.id) }}" class="mt-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="form-group">Customer promise or open task<textarea name="note" class="form-control" maxlength="1200" required></textarea></label>
+    <button class="btn btn-outline btn-sm" type="submit">Save handover note</button>
+  </form>
+</details>
+{% endfor %}
+{% endblock %}

@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block title %}Reschedule order{% endblock %}
+{% block content %}
+<main class="page-wrap"><div class="container" style="max-width:42rem">
+<h1 class="section-title mb-2">Reschedule #{{ order.order_number }}</h1>
+<p class="mb-2">Current window · {{ order.delivery_date }} · {{ order.delivery_slot }}</p>
+{% if error %}<p class="mb-2" role="alert">{{ error }}</p>{% endif %}
+<form method="get" class="card card-body">
+  <label class="form-group">New date<input type="date" class="form-control" name="date" min="{{ earliest_date }}" value="{{ day }}" required></label>
+  <button class="btn btn-outline" type="submit">See available windows</button>
+</form>
+{% if quote %}
+<form method="post" class="card card-body mt-2">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="date" value="{{ day }}"><input type="hidden" name="slot" value="{{ quote.slot }}">
+  <input type="hidden" name="version" value="{{ order.version }}"><input type="hidden" name="fee" value="{{ quote.fee }}">
+  <p>New window · {{ day }} · {{ quote.slot }}</p>
+  <p class="mb-2">Delivery fee · ₹{{ '%.2f'|format(quote.fee) }}{% if quote.difference %} · Change ₹{{ '%+.2f'|format(quote.difference) }}{% endif %}</p>
+  <button class="btn btn-primary" name="action" value="confirm">Confirm new window</button>
+</form>
+{% elif options %}
+<form method="post" class="card card-body mt-2">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="date" value="{{ day }}">
+  <label class="form-group">Window<select class="form-control" name="slot" required>{% for slot in options %}<option>{{ slot }}</option>{% endfor %}</select></label>
+  <button class="btn btn-primary" name="action" value="review">Review new window</button>
+</form>
+{% elif day %}<p class="mt-2">There are no available windows on that date.</p>{% endif %}
+</div></main>
+{% endblock %}

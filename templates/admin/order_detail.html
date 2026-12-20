@@ -11,6 +11,9 @@
   <div class="flex gap-2 flex-wrap">
     <span class="badge badge-green">Realtime updates</span>
     <a href="{{ url_for('customer.invoice', order_id=order.id) }}" class="btn btn-outline btn-sm" target="_blank">🧾 Invoice</a>
+    {% if can_admin_manager %}<a href="{{ url_for('admin.order_shortages') }}" class="btn btn-outline btn-sm">Shortage queue</a>{% endif %}
+    <a href="{{ url_for('admin.buyer_order_preview', order_id=order.id) }}" class="btn btn-outline btn-sm">Buyer preview</a>
+    <a href="{{ url_for('admin.kitchen_ticket', order_id=order.id) }}" class="btn btn-outline btn-sm">Kitchen ticket</a>
     <a href="{{ url_for('admin.orders') }}" class="btn btn-ghost btn-sm">← Back</a>
   </div>
 </div>
@@ -27,16 +30,87 @@
           <div style="font-weight:600">{{ item.product_name }}</div>
           <div class="text-sm text-muted">{{ item.variant_name }} · ×{{ item.quantity }}</div>
           <div class="text-sm">₹{{ item.unit_price|int }} each</div>
+          {% include 'shared/_personalized_order_item.html' %}
+          {% if not item.unavailable_resolution and order.status not in ['DELIVERED', 'PICKED_UP', 'SERVED', 'COMPLETED', 'CANCELLED', 'REFUNDED', 'REFUND_INITIATED'] %}
+          <details class="mt-2">
+            <summary class="text-sm">Flag item unavailable</summary>
+            <form class="mt-2" method="post" action="{{ url_for('admin.flag_unavailable_order_item', order_id=order.id, item_id=item.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label class="form-group">
+                <span class="form-label">Propose an alternative</span>
+                <select class="form-control" name="alternative_id">
+                  <option value="">No alternative</option>
+                  {% for option in alternative_options if option.id != item.variant_id and option.stock >= item.quantity %}
+                  <option value="{{ option.id }}" {% if item.unavailable_offer and item.unavailable_offer.variant_id == option.id or not item.unavailable_offer and item.unavailable_choice and item.unavailable_choice.variant_id == option.id %}selected{% endif %}>{{ option.product.name }} · {{ option.name }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <button class="btn btn-outline btn-sm" type="submit">Notify buyer</button>
+            </form>
+          </details>
+          {% endif %}
         </div>
         <span style="font-weight:600;color:var(--caramel)">₹{{ item.subtotal|int }}</span>
       </div>
       {% endfor %}
     </div>
 
-    <!-- Address -->
+    {% if order.customer and (order.gift_details or order.bulk_destinations) %}
+    <div class="card">
+      <div class="card-header">Buyer contact</div>
+      <div class="card-body">
+        <p>{{ order.customer.name }} · {{ order.customer.email }}{% if order.customer.phone %} · {{ order.customer.phone }}{% endif %}</p>
+      </div>
+    </div>
+    {% endif %}
+    {% if order.status in ['PLACED', 'CONFIRMED'] %}
+    <section class="card" id="stock-follow-up">
+      <div class="card-header">Stock follow-up</div>
+      <div class="card-body">
+        {% if order.customer.phone %}<a href="tel:{{ order.customer.phone }}">Call buyer · {{ order.customer.phone }}</a>{% endif %}
+        {% for item in items if item.product and not item.shortage_refunded %}
+        {% for recipe in item.product.recipe_items.all() if recipe.raw_material and recipe.raw_material.stock_status in ['low_stock', 'out_of_stock'] %}
+        <p>{{ item.product_name }} · {{ recipe.raw_material.name }} · {{ recipe.raw_material.stock_status|replace('_',' ') }}</p>
+        {% endfor %}
+        {% endfor %}
+        <form method="post" action="{{ url_for('admin.save_handover_note', order_id=order.id) }}" class="mt-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <label class="form-group">Supplies set aside or buyer contact outcome<textarea name="note" class="form-control" maxlength="1200" required></textarea></label>
+          <button class="btn btn-outline btn-sm" type="submit">Record stock follow-up</button>
+        </form>
+      </div>
+    </section>
+    {% endif %}
+    {% if order.pickup_is_ready %}
+    <section id="pickup-follow-up" class="card">
+      <div class="card-header">Pickup follow-up</div>
+      <div class="card-body">
+        {% if order.phone %}<a href="tel:{{ order.phone }}">Call buyer · {{ order.phone }}</a>{% endif %}
+        {% for item in items if item.product and item.product.pickup_holding_instructions %}
+        <p><strong>{{ item.product_name }}</strong> · {{ item.product.pickup_holding_instructions }}</p>
+        {% endfor %}
+        <form method="post" action="{{ url_for('admin.save_handover_note', order_id=order.id) }}" class="mt-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <label class="form-group">Agreed collection time or contact outcome<textarea name="note" class="form-control" maxlength="1200" required></textarea></label>
+          <label class="form-group">New pickup date, if agreed<input class="form-control" type="date" name="pickup_date"></label>
+          <label class="form-group">New pickup window<select class="form-control" name="pickup_slot"><option value="">Choose a window</option>{% for slot in pickup_followup_slots %}<option>{{ slot }}</option>{% endfor %}</select></label>
+          <button class="btn btn-outline" type="submit">Record follow-up</button>
+        </form>
+      </div>
+    </section>
+    {% endif %}
+    {% if order.bulk_destinations %}
+      {% set staff_bulk_actions = true %}
+      {% include 'shared/_bulk_destinations.html' %}
+    {% else %}
     <div class="card">
       <div class="card-header">{% if order.fulfillment_type == 'PICKUP' %}🏪 Pickup Details{% else %}📍 Delivery Address{% endif %}</div>
       <div class="card-body">
+        {% if order.gift_details %}
+        <p><strong>Gift for {{ order.gift_details.name }}</strong></p>
+        {% if order.gift_details.note %}<p class="text-sm">Gift note · {{ order.gift_details.note }}</p>{% endif %}
+        {% endif %}
+        {% if order.pickup_is_ready and order.collection_code %}<p><strong>Collection code</strong> · {{ order.collection_code }}</p>{% endif %}
         <p>{{ order.address_line1 }}{% if order.address_line2 %}, {{ order.address_line2 }}{% endif %}</p>
         <p>{{ order.city }} — {{ order.pincode }}</p>
         <p class="text-muted">📞 {{ order.phone }} · {{ order.fulfillment_type.replace('_', ' ').title() if order.fulfillment_type else 'Delivery' }} · 🕐 {{ order.delivery_slot }} · 📅 {{ order.delivery_date }}</p>
@@ -54,6 +128,7 @@
       </div>
     </div>
 
+    {% endif %}
     <!-- Modification Requests -->
     {% if mod_reqs %}
     <div class="card">
@@ -84,6 +159,17 @@
 
   <!-- Sidebar -->
   <div style="display:flex;flex-direction:column;gap:1.5rem">
+    {% if can_admin_manager and (order.gift_details or order.bulk_destinations) and order.status == 'AWAITING_PAYMENT' %}
+    <div class="card">
+      <div class="card-header">Confirm received gift payment</div>
+      <form id="gift-payment" class="card-body" method="post" action="{{ url_for('admin.confirm_gift_payment', order_id=order.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="form-group"><span class="form-label">Verified transaction reference</span><input class="form-control" name="transaction_reference" maxlength="100" required></label>
+        <label class="form-group"><span class="form-label">Amount received (₹)</span><input class="form-control" name="verified_amount" type="number" min="0.01" step="0.01" required></label>
+        <button class="btn btn-primary" type="submit">Confirm verified payment</button>
+      </form>
+    </div>
+    {% endif %}
     <!-- Update Status -->
     <div class="card">
       <div class="card-header">Update Status</div>
@@ -165,7 +251,7 @@
     {% endif %}
 
     <!-- Assign Delivery -->
-    {% if agents and order.fulfillment_type != 'PICKUP' %}
+    {% if agents and order.fulfillment_type != 'PICKUP' and not order.bulk_destinations and (not order.gift_details or order.payment_status == 'PAID') %}
     <div class="card">
       <div class="card-header">🚚 Assign Delivery</div>
       <div class="card-body">

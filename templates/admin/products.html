@@ -1,79 +1,283 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Products — Admin{% endblock %}
 {% block content %}
-<div class="admin-page-header">
-  <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown);margin:0">Products</h1>
-  <div class="admin-page-actions">
-    <a href="{{ url_for('admin.inventory') }}" class="btn btn-outline">Manage Stock</a>
-    <a href="{{ url_for('admin.add_product') }}" class="btn btn-primary">+ Add Product</a>
+<div class="admin-products-page">
+  <div class="admin-page-header admin-products-header">
+    <div>
+      <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown);margin:0">Products</h1>
+      <p class="admin-products-subtitle">Manage and organize your bakery products</p>
+    </div>
+    <div class="admin-page-actions">
+      <a href="{{ url_for('admin.inventory') }}" class="btn btn-outline">Manage Stock</a>
+      <a href="{{ url_for('admin.add_product') }}" class="btn btn-primary">+ Add Product</a>
+    </div>
   </div>
-</div>
-<form method="GET" action="{{ url_for('admin.products') }}" class="admin-toolbar-search">
-  <input class="form-control" type="search" name="q" value="{{ search or '' }}" placeholder="Search products">
-  <button type="submit" class="btn btn-outline btn-sm">Search</button>
-</form>
-<div class="card">
-  <div class="table-wrap">
-    <table class="admin-product-table">
-      <thead><tr><th>Product</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th>Preorder</th><th>Featured</th><th>Actions</th></tr></thead>
-      <tbody>
-        {% for p in products %}
-        <tr>
-          <td>
-            <div class="product-table-item">
-              <img src="{{ p.image_src }}" class="product-table-img" data-fallback-src="{{ p.fallback_image_src }}" alt="{{ p.name }}" style="--product-image-fit: {{ p.image_object_fit }}; --product-image-position: {{ p.image_object_position }};">
-              <div class="product-table-copy">
-                <div class="product-table-name">{{ p.name }}</div>
-                {% if p.is_eggless %}<span class="badge badge-green" style="font-size:0.68rem">Eggless</span>{% endif %}
+
+  <form method="GET" action="{{ url_for('admin.products') }}" class="admin-products-searchbar" role="search" aria-label="Search products">
+    <span class="material-symbols-outlined admin-products-search-icon" aria-hidden="true">search</span>
+    <label class="sr-only" for="admin-product-search">Search products</label>
+    <input id="admin-product-search" class="form-control admin-products-search-input" type="search" name="q" value="{{ search or '' }}" placeholder="Search products by name, category or flavour..." autocomplete="off">
+    <button type="submit" class="btn btn-primary btn-sm">Search</button>
+  </form>
+
+  <form method="POST" action="{{ url_for('admin.bulk_product_action') }}" id="bulk-products-form" hidden></form>
+
+  <div class="admin-products-toolbar" aria-label="Product bulk actions">
+    <label class="admin-products-select-all"><input type="checkbox" data-select-all-products aria-label="Select all visible products"><span data-products-selection-count>0 selected</span></label>
+    <div class="admin-products-bulk-actions">
+      <button type="submit" name="action" value="pause" form="bulk-products-form" class="btn btn-outline btn-sm" data-bulk-action disabled>Pause Selected</button>
+      <button type="submit" name="action" value="delete" form="bulk-products-form" class="btn btn-danger btn-sm" data-bulk-action disabled
+              data-confirm="Delete selected paused products? Active products and products with linked history will be kept.">Delete Selected</button>
+    </div>
+    <div class="admin-products-toolbar-right">
+      <button type="button" class="btn btn-ghost btn-sm" data-export-products title="Export CSV" aria-label="Export CSV"><span class="material-symbols-outlined" aria-hidden="true">download</span><span class="sr-only">Export CSV</span></button>
+      <button type="button" class="btn btn-ghost btn-sm" data-print-products title="Print catalog" aria-label="Print catalog"><span class="material-symbols-outlined" aria-hidden="true">print</span><span class="sr-only">Print</span></button>
+      <details class="admin-products-filterbox">
+        <summary class="btn btn-outline btn-sm" aria-label="Filter products">Filter<span class="material-symbols-outlined admin-products-filter-chevron" aria-hidden="true">expand_more</span></summary>
+        <div class="admin-products-filterbox-panel">
+          <div>
+            <span class="admin-products-filterbox-label">Category</span>
+            <nav class="admin-products-categories" aria-label="Filter by category">
+              <a class="admin-product-filter{% if not category_id %} is-active{% endif %}" href="{{ url_for('admin.products', q=search or None, sort=sort) }}">All <span>{{ total_products }}</span></a>
+              {% for category in categories %}
+              <a class="admin-product-filter{% if category_id == category.id %} is-active{% endif %}" href="{{ url_for('admin.products', q=search or None, category=category.id, sort=sort) }}">{{ category.name }} <span>{{ category_counts[category.id] }}</span></a>
+              {% endfor %}
+            </nav>
+          </div>
+          <form method="GET" action="{{ url_for('admin.products') }}" class="admin-products-sort">
+            {% if search %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
+            {% if category_id %}<input type="hidden" name="category" value="{{ category_id }}">{% endif %}
+            <label class="admin-products-filterbox-label" for="admin-products-sort">Sort</label>
+            <select id="admin-products-sort" name="sort" class="form-control" data-submit-on-change>
+              <option value="recent"{% if sort == 'recent' %} selected{% endif %}>Recently added</option>
+              <option value="name"{% if sort == 'name' %} selected{% endif %}>Name (A-Z)</option>
+              <option value="stock"{% if sort == 'stock' %} selected{% endif %}>Stock (low first)</option>
+              <option value="price"{% if sort == 'price' %} selected{% endif %}>Price (high first)</option>
+            </select>
+          </form>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <div class="table-wrap admin-products-table-wrap">
+    <div class="admin-products-table-scroll">
+      <table class="admin-products-table">
+        <colgroup>
+          <col class="col-check">
+          <col class="col-product">
+          <col class="col-category">
+          <col class="col-price">
+          <col class="col-stock">
+          <col class="col-status">
+          <col class="col-preorder">
+          <col class="col-featured">
+          <col class="col-actions">
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col"><span class="sr-only">Select</span></th>
+            <th scope="col">Product</th>
+            <th scope="col">Category</th>
+            <th scope="col" class="align-right">Price</th>
+            <th scope="col" class="align-center">Stock</th>
+            <th scope="col" class="align-center">Status</th>
+            <th scope="col" class="align-center">Preorder</th>
+            <th scope="col" class="align-center">Featured</th>
+            <th scope="col" class="align-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in products %}
+          {% set product_variants = variants_by_product.get(p.id, []) %}
+          {% set first_variant = product_variants[0] if product_variants else none %}
+          <tr class="admin-products-row" data-product-row
+              data-product-id="{{ p.id }}"
+              data-product-name="{{ p.name }}"
+              data-category="{{ p.category.name if p.category else '' }}"
+              data-price="{{ p.base_price }}"
+              data-stock="{{ p.total_stock }}"
+              data-status="{{ 'Active' if p.is_active else 'Inactive' }}"
+              data-preorder="{{ 'Yes' if p.preorder_required else 'No' }}"
+              data-featured="{{ 'Yes' if p.is_featured else 'No' }}"
+              data-sku="{{ first_variant.sku if first_variant and first_variant.sku else '' }}">
+            <td class="col-check">
+              <input type="checkbox" class="product-row-select" data-product-select value="{{ p.id }}" form="bulk-products-form" aria-label="Select {{ p.name }}">
+            </td>
+            <td class="col-product">
+              <div class="products-table-item">
+                <img class="products-table-img" src="{{ p.image_src }}" data-fallback-src="{{ p.fallback_image_src }}" alt="" aria-hidden="true" loading="lazy" style="--product-image-fit: {{ p.image_object_fit }}; --product-image-position: {{ p.image_object_position }};">
+                <div class="products-table-copy">
+                  <button type="button" class="products-table-name" data-open-product-details="product-details-{{ p.id }}" aria-haspopup="dialog">{{ p.name }}</button>
+                  {% if p.is_eggless %}<span class="badge badge-green products-table-badge">Eggless</span>
+                  {% elif p.egg_type == 'egg' %}<span class="badge badge-brown products-table-badge">Contains Egg</span>
+                  {% elif p.egg_type == 'eggless' %}<span class="badge badge-green products-table-badge">Eggless</span>
+                  {% endif %}
+                </div>
               </div>
-            </div>
-          </td>
-          <td>{{ p.category.name if p.category else '—' }}</td>
-          <td>₹{{ p.base_price|int }}</td>
-          <td>
-            <span class="badge {% if p.total_stock == 0 %}badge-red{% elif p.total_stock <= 5 %}badge-orange{% else %}badge-green{% endif %}">
-              {{ p.total_stock }}
-            </span>
-          </td>
-          <td><span class="badge {% if p.is_active %}badge-green{% else %}badge-red{% endif %}">{% if p.is_active %}Active{% else %}Inactive{% endif %}</span></td>
-          <td>
-            {% if p.preorder_required %}
-            <span class="badge badge-orange">{{ p.minimum_notice_hours }}h notice</span>
-            {% else %}
-            <span class="text-muted">No</span>
-            {% endif %}
-          </td>
-          <td>{% if p.is_featured %}⭐{% else %}—{% endif %}</td>
-          <td>
-            <div class="product-table-actions">
-              <a href="{{ url_for('admin.edit_product', product_id=p.id) }}" class="btn btn-ghost btn-sm">✏️</a>
-              <a href="{{ url_for('admin.edit_product', product_id=p.id) }}#product-image-card" class="btn btn-ghost btn-sm">Change Image</a>
-              <form method="POST" action="{{ url_for('admin.delete_product', product_id=p.id) }}">
-                <button type="submit"
-                        class="btn btn-ghost btn-sm"
-                        style="color:{% if p.is_active %}var(--dusty-rose){% else %}var(--sage){% endif %}"
-                        data-confirm="{% if p.is_active %}Move this product offline?{% else %}Make this product live again?{% endif %}">
-                  {% if p.is_active %}Pause{% else %}Resume{% endif %}
-                </button>
-              </form>
-              {% if not p.is_active %}
-              <form method="POST" action="{{ url_for('admin.remove_product', product_id=p.id) }}">
-                <button type="submit"
-                        class="btn btn-danger btn-sm"
-                        data-confirm="Delete this paused product? Products with order history will stay offline instead.">
-                  Delete
-                </button>
-              </form>
-              {% endif %}
-            </div>
-          </td>
-        </tr>
-        {% else %}
-        <tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--text-muted)">No products found for this search.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+            </td>
+            <td class="col-category">{{ p.category.name if p.category else '—' }}</td>
+            <td class="col-price">₹{{ p.base_price|int }}</td>
+            <td class="col-stock">
+              <span class="badge products-table-stock {% if p.total_stock == 0 %}badge-red{% elif p.total_stock <= 5 %}badge-orange{% else %}badge-green{% endif %}">{{ p.total_stock }}</span>
+            </td>
+            <td class="col-status">
+              <span class="products-status-pill {% if p.is_active %}is-active{% else %}is-off{% endif %}">
+                <span class="products-status-dot" aria-hidden="true"></span>{{ 'Active' if p.is_active else 'Inactive' }}
+              </span>
+            </td>
+            <td class="col-preorder">
+              {% if p.preorder_required %}<span class="badge badge-orange" title="{{ p.minimum_notice_hours }}h notice">Yes</span>{% else %}<span class="text-muted">No</span>{% endif %}
+            </td>
+            <td class="col-featured">
+              {% if p.is_featured %}<span class="products-featured" aria-label="Featured">★</span>{% else %}<span class="text-muted" aria-hidden="true">—</span>{% endif %}
+            </td>
+            <td class="col-actions">
+              <div class="products-table-actions">
+                <a class="btn btn-ghost btn-sm products-action-btn" href="{{ url_for('admin.edit_product', product_id=p.id) }}" aria-label="Edit {{ p.name }}" title="Edit product"><span class="material-symbols-outlined" aria-hidden="true">edit</span></a>
+                <details class="admin-product-actions">
+                  <summary class="btn btn-ghost btn-sm products-action-btn" aria-label="More actions for {{ p.name }}" title="Actions"><span class="material-symbols-outlined" aria-hidden="true">more_vert</span></summary>
+                  <div class="admin-product-action-menu">
+                    <button type="button" data-open-product-details="product-details-{{ p.id }}" aria-haspopup="dialog">Details</button>
+                    <a href="{{ url_for('admin.edit_product', product_id=p.id) }}">Edit Product</a>
+                    <a href="{{ url_for('admin.edit_product', product_id=p.id) }}#product-image-card">Change Image</a>
+                    <form method="POST" action="{{ url_for('admin.delete_product', product_id=p.id) }}">
+                      <button type="submit" class="admin-product-toggle" data-confirm="{% if p.is_active %}Move this product offline?{% else %}Make this product live again?{% endif %}">{% if p.is_active %}Pause{% else %}Resume{% endif %}</button>
+                    </form>
+                    {% if not p.is_active %}
+                    <form method="POST" action="{{ url_for('admin.remove_product', product_id=p.id) }}"><button type="submit" class="is-danger" data-confirm="Delete this paused product? Products with order history will stay offline instead.">Delete Product</button></form>
+                    {% endif %}
+                  </div>
+                </details>
+              </div>
+            </td>
+          </tr>
+          {% else %}
+          <tr class="admin-products-row-empty">
+            <td colspan="9">
+              <div class="admin-products-empty">
+                <span class="admin-products-empty-icon" aria-hidden="true">inventory_2</span>
+                <h2>No products found</h2>
+                <p>Try another search or category, or add a catalog product.</p>
+                <a href="{{ url_for('admin.products') }}" class="btn btn-outline btn-sm">Clear filters</a>
+                <a href="{{ url_for('admin.add_product') }}" class="btn btn-primary btn-sm">+ Add Product</a>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
+  <p class="admin-products-export-status" data-products-export-status role="status" aria-live="polite"></p>
 </div>
-{% include 'includes/pagination.html' %}
+
+{% for p in products %}
+{% set product_variants = variants_by_product.get(p.id, []) %}
+{% set first_variant = product_variants[0] if product_variants else none %}
+<template id="product-details-{{ p.id }}">
+  <div class="product-detail-heading">
+    <img src="{{ p.image_src }}" data-fallback-src="{{ p.fallback_image_src }}" alt="{{ p.name }}">
+    <div>
+      <div class="product-detail-title-row">
+        <h2>{{ p.name }}</h2>
+        <span class="badge {% if p.is_active %}badge-green{% else %}badge-red{% endif %}">{% if p.is_active %}Active{% else %}Inactive{% endif %}</span>
+        {% if p.is_featured %}<span class="badge badge-orange">Featured</span>{% endif %}
+      </div>
+      <p>{{ p.category.name if p.category else 'Uncategorized' }}{% if first_variant and first_variant.sku %} · SKU: {{ first_variant.sku }}{% endif %}</p>
+    </div>
+  </div>
+  <div class="product-detail-metrics">
+    <div><span>Base retail price</span><strong>₹{{ p.base_price|int }}</strong></div>
+    <div><span>Total stock</span><strong>{{ p.total_stock }} units</strong></div>
+    <div><span>Shelf life</span><strong>{{ p.shelf_life_hours }} hours</strong></div>
+    <div><span>Preorder</span><strong>{% if p.preorder_required %}{{ p.minimum_notice_hours }}h notice{% else %}Not required{% endif %}</strong></div>
+  </div>
+  <div class="product-detail-tabs" role="tablist" aria-label="Product details">
+    <button type="button" role="tab" aria-selected="true" data-product-detail-tab="overview">Overview &amp; Pricing</button>
+    <button type="button" role="tab" aria-selected="false" data-product-detail-tab="ingredients">Ingredients &amp; Allergens</button>
+    <button type="button" role="tab" aria-selected="false" data-product-detail-tab="baking">Baking Specifications</button>
+    <button type="button" role="tab" aria-selected="false" data-product-detail-tab="inventory">Inventory &amp; Reorder</button>
+  </div>
+  <section class="product-detail-panel" role="tabpanel" data-product-detail-panel="overview">
+    {% if p.description %}<div class="product-detail-section"><h3>Description</h3><p>{{ p.description }}</p></div>{% endif %}
+    <div class="product-detail-grid">
+      <div class="product-detail-info"><span>Category</span><strong>{{ p.category.name if p.category else 'Uncategorized' }}</strong></div>
+      <div class="product-detail-info"><span>Base price</span><strong>₹{{ p.base_price|int }}</strong></div>
+      <div class="product-detail-info"><span>Availability</span><strong>{% if p.is_active %}Active{% else %}Inactive{% endif %}</strong></div>
+      <div class="product-detail-info"><span>Storefront featured</span><strong>{% if p.is_featured %}Yes{% else %}No{% endif %}</strong></div>
+    </div>
+    {% if p.occasion_tags %}<div class="product-detail-section"><h3>Occasions</h3><p>{{ p.occasion_tags }}</p></div>{% endif %}
+  </section>
+  <section class="product-detail-panel" role="tabpanel" data-product-detail-panel="ingredients" hidden>
+    {% if p.special_ingredient or p.ingredients %}
+      {% if p.special_ingredient %}<div class="product-detail-section"><h3>Special ingredient</h3><p>{{ p.special_ingredient }}</p></div>{% endif %}
+      {% if p.ingredients %}<div class="product-detail-section"><h3>Ingredients</h3><p>{{ p.ingredients }}</p></div>{% endif %}
+    {% else %}<p class="product-detail-empty-note">No ingredient information is recorded for this product.</p>{% endif %}
+  </section>
+  <section class="product-detail-panel" role="tabpanel" data-product-detail-panel="baking" hidden>
+    <div class="product-detail-grid">
+      <div class="product-detail-info"><span>Shelf life</span><strong>{{ p.shelf_life_hours }} hours</strong></div>
+      <div class="product-detail-info"><span>Production source</span><strong>{{ p.production_source|replace('_', ' ')|title }}</strong></div>
+    </div>
+    {% if p.preparation %}<div class="product-detail-section"><h3>Preparation</h3><p>{{ p.preparation }}</p></div>{% else %}<p class="product-detail-empty-note">No preparation details are recorded for this product.</p>{% endif %}
+  </section>
+  <section class="product-detail-panel" role="tabpanel" data-product-detail-panel="inventory" hidden>
+    {% if product_variants %}
+    <div class="table-wrap product-detail-variants-wrap"><table class="product-detail-variants">
+      <thead><tr><th>Variant</th><th>SKU</th><th>Price</th><th>Stock</th><th>Store</th></tr></thead>
+      <tbody>{% for v in product_variants %}<tr><td>{{ v.name }}</td><td>{{ v.sku or '—' }}</td><td>₹{{ v.price|int }}</td><td>{{ v.stock or 0 }}</td><td>{{ v.branch.name if v.branch else '—' }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="product-detail-empty-note">No variants are configured for this product.</p>{% endif %}
+  </section>
+  <div class="product-detail-footer">
+    <span>Product ID {{ p.id }} · {{ p.production_source|replace('_', ' ')|title }}</span>
+    <a class="btn btn-primary btn-sm" href="{{ url_for('admin.edit_product', product_id=p.id) }}">Edit product</a>
+  </div>
+</template>
+{% endfor %}
+
+<dialog class="product-detail-dialog" aria-labelledby="product-detail-dialog-title">
+  <div class="product-detail-dialog-header">
+    <div><span class="product-detail-eyebrow">Catalog</span><h2 id="product-detail-dialog-title">Product details</h2></div>
+    <button type="button" class="btn btn-outline btn-sm" data-close-product-details aria-label="Close product details">Close</button>
+  </div>
+  <div class="product-detail-dialog-body" data-product-detail-body></div>
+</dialog>
+
+<script>
+  (function () {
+    var page = document.querySelector('.admin-products-page');
+    if (!page) return;
+
+    var bulkButtons = Array.prototype.slice.call(page.querySelectorAll('[data-bulk-action]'));
+
+    function updateBulkButtons() {
+      var anySelected = Array.prototype.some.call(
+        page.querySelectorAll('[data-product-select]'),
+        function (checkbox) { return checkbox.checked; }
+      );
+      bulkButtons.forEach(function (button) { button.disabled = !anySelected; });
+    }
+
+    page.addEventListener('change', function (event) {
+      if (event.target.matches('[data-product-select], [data-select-all-products]')) {
+        updateBulkButtons();
+      }
+    });
+    updateBulkButtons();
+
+    document.addEventListener('click', function (event) {
+      if (!event.target.closest('.admin-product-actions')) {
+        page.querySelectorAll('details.admin-product-actions[open]').forEach(function (details) {
+          details.removeAttribute('open');
+        });
+      }
+      if (!event.target.closest('.admin-products-filterbox')) {
+        var filterbox = page.querySelector('details.admin-products-filterbox[open]');
+        if (filterbox) filterbox.removeAttribute('open');
+      }
+    });
+  })();
+</script>
 {% endblock %}

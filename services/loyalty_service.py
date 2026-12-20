@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from models import CashbackWalletEntry, LoyaltyLedger, ReferralReward, User, db
-from models.loyalty import calculate_loyalty_redemption
+from models.loyalty import calculate_loyalty_redemption, get_loyalty_config
 
 
 class LoyaltyService:
@@ -44,6 +44,50 @@ class LoyaltyService:
         discount = Decimal(str(result["discount"]))
         LoyaltyLedger.redeem(user_id, order_id, points_applied)
         return {"points_applied": points_applied, "discount": discount}
+
+    def redeem_reward(self, user_id, points):
+        """Redeem loyalty points for a standalone reward.
+
+        Locks the user's row, re-validates the balance server-side and records a
+        single negative ledger entry. Raises ``ValueError`` on any violation so
+        the caller can roll back without changing the stored balance.
+        """
+        try:
+            points = int(points or 0)
+        except (TypeError, ValueError):
+            raise ValueError("Select a valid reward to redeem.")
+        if points <= 0:
+            raise ValueError("Select a valid reward to redeem.")
+
+        from bootstrap import get_container
+
+        user = db.session.get(User, user_id, with_for_update=True)
+        if user is None:
+            raise ValueError("User not found.")
+        error = get_container().customer_risk_service.loyalty_error(user)
+        if error:
+            raise ValueError(error)
+
+        loyalty = get_loyalty_config()
+        redeem_per = max(1, loyalty["LOYALTY_REDEEM_PER"])
+        redeem_rate = max(1, loyalty["LOYALTY_REDEEM_RATE"])
+
+        if points % redeem_per != 0:
+            raise ValueError(
+                f"Points can be redeemed only in multiples of {redeem_per}."
+            )
+        if user.loyalty_points < points:
+            raise ValueError("Not enough loyalty points for this reward.")
+
+        value = (points // redeem_per) * redeem_rate
+        entry = LoyaltyLedger(
+            user_id=user_id,
+            points=-points,
+            reason=f"reward_redeemed:{points}",
+        )
+        db.session.add(entry)
+        db.session.flush()
+        return {"points": points, "value": value, "entry_id": entry.id}
 
     def adjust_points(self, user_id, points, reason="manual_adjustment"):
         user = db.session.get(User, user_id)

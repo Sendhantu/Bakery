@@ -1,28 +1,96 @@
 {% include 'customer/_tracking_timeline.html' %}
+{% if can_edit_cake_messages and order.fulfillment_type in ['PICKUP', 'DELIVERY'] %}
+<a class="btn btn-outline btn-sm mb-2" href="{{ url_for('customer.reschedule_order', order_id=order.id) }}">Reschedule this order</a>
+{% endif %}
+{% if order.pickup_is_ready %}
+<div class="card mb-3">
+  <div class="card-body flex justify-between items-center gap-2 flex-wrap">
+    <strong>Your order is ready for pickup.</strong>
+    <a class="btn btn-primary" href="{{ url_for('customer.pickup_handoff', order_id=order.id) }}">Open pickup details</a>
+  </div>
+</div>
+{% endif %}
 
-<div style="display:grid;grid-template-columns:1fr 360px;gap:2rem;align-items:start">
+<div class="page-grid page-grid-sidebar">
   <div style="display:flex;flex-direction:column;gap:1.5rem">
     <div class="card">
       <div class="card-header">Items Ordered</div>
       {% for item in items %}
-      <div class="cart-item">
+      <div class="cart-item" id="item-{{ item.id }}" style="align-items:flex-start">
         <img src="{{ item.product.image_src if item.product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=600&q=80' }}"
              alt="{{ item.product_name }}" class="cart-item-img"
              style="--product-image-fit: {{ item.product.image_object_fit if item.product else 'cover' }}; --product-image-position: {{ item.product.image_object_position if item.product else 'center center' }};"
              data-fallback-src="{{ item.product.fallback_image_src if item.product else 'https://images.unsplash.com/photo-1548865164-1f50430ddd6f?auto=format&fit=crop&w=600&q=80' }}">
         <div style="flex:1">
-          <h4 style="font-family:var(--font-display);font-size:0.95rem;margin-bottom:0.2rem">{{ item.product_name }}</h4>
+          <h4 style="font-family:var(--font-display);font-size:0.95rem;margin-bottom:0.2rem">{{ 'Custom Cake' if item.custom_design_id else item.product_name }}</h4>
           {% if item.variant_name %}<p class="text-sm text-muted">{{ item.variant_name }}</p>{% endif %}
-          <p class="text-sm text-muted">₹{{ item.unit_price|int }} × {{ item.quantity }}</p>
+          <p class="text-sm text-muted">₹{{ '%.2f'|format(item.unit_price) }} × {{ item.quantity }}</p>
+          {% include 'shared/_personalized_order_item.html' %}
+          {% if can_edit_cake_messages and not item.shortage_refunded and item.displayed_cake_messages is not none %}
+          <details class="mt-2">
+            <summary>Edit cake message</summary>
+            <form class="mt-2" method="post" action="{{ url_for('customer.edit_order_cake_messages', order_id=order.id, item_id=item.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              {% for message in item.displayed_cake_messages %}
+              <label class="form-group">
+                <span class="form-label">Cake {{ loop.index }} message</span>
+                <input class="form-control" name="cake_message" value="{{ message }}" maxlength="{{ message_max_length }}">
+              </label>
+              {% endfor %}
+              <button class="btn btn-outline btn-sm" type="submit">Save cake messages</button>
+            </form>
+          </details>
+          {% endif %}
+          {% if item.unavailable_offer is not none and not item.unavailable_resolution and order.status not in ['DELIVERED', 'PICKED_UP', 'SERVED', 'COMPLETED', 'CANCELLED', 'REFUNDED', 'REFUND_INITIATED'] %}
+          <form class="mt-2" method="post" action="{{ url_for('customer.choose_unavailable_order_item', order_id=order.id, item_id=item.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% set offered = item.unavailable_offer %}
+            {% include 'shared/_unavailable_options.html' %}
+            <button class="btn btn-outline btn-sm" type="submit">Send instruction</button>
+          </form>
+          {% endif %}
+          {% if order.status in ['DELIVERED', 'PICKED_UP', 'SERVED', 'COMPLETED'] and not item.shortage_refunded %}
+          <form method="post" action="{{ url_for('customer.submit_order_item_feedback', order_id=order.id, item_id=item.id) }}" class="mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <p class="text-sm">{{ 'Feedback recorded.' if item.description_matched is not none else 'Did this item match its description?' }}</p>
+            <button class="btn btn-outline btn-sm" name="matched" value="yes" type="submit">Yes</button>
+            <button class="btn btn-outline btn-sm" name="matched" value="no" type="submit">No</button>
+          </form>
+          {% endif %}
+          {% set care = item.displayed_care_instructions or {} %}
+          <div class="item-care-card">
+            {% if care.get('storage') %}
+            <p><strong>Storage</strong><span>{{ care.storage }}</span></p>
+            {% endif %}
+            {% if care.get('serving') or care.get('transport') %}
+            <details {% if not care.get('storage') %}open{% endif %}>
+              <summary>{{ 'Serving and transport' if care.serving and care.transport else ('Serving' if care.serving else 'Transport') }} instructions</summary>
+              <dl class="mt-1">
+                {% for field in ['serving', 'transport'] if care.get(field) %}
+                <div><dt><strong>{{ field|title }}</strong></dt><dd>{{ care[field] }}</dd></div>
+                {% endfor %}
+              </dl>
+            </details>
+            {% endif %}
+            {% if not care %}<p class="text-sm"><strong>Care card</strong><span>Ask the bakery for this item’s care instructions.</span></p>{% endif %}
+          </div>
         </div>
         <span style="font-weight:600;color:var(--caramel)">₹{{ item.subtotal|int }}</span>
       </div>
       {% endfor %}
     </div>
 
+    {% if order.bulk_destinations %}
+    {% include 'shared/_bulk_destinations.html' %}
+    {% else %}
     <div class="card">
       <div class="card-header">{% if order.fulfillment_type == 'PICKUP' %}🏪 Pickup Details{% else %}📍 Delivery Address{% endif %}</div>
       <div class="card-body">
+        {% if order.gift_details %}
+        <p><strong>Gift for {{ order.gift_details.name }}</strong></p>
+        {% if order.gift_details.note %}<p class="text-sm">Gift note · {{ order.gift_details.note }}</p>{% endif %}
+        {% if recipient_tracking_links %}<a class="btn btn-outline btn-sm mt-1" href="{{ recipient_tracking_links[0] }}">Recipient tracking link</a>{% endif %}
+        {% endif %}
         <p>{{ order.address_line1 }}{% if order.address_line2 %}, {{ order.address_line2 }}{% endif %}</p>
         <p>{{ order.city }} — {{ order.pincode }}</p>
         <p class="text-muted">📞 {{ order.phone }}</p>
@@ -59,6 +127,8 @@
       </div>
     </div>
 
+    {% endif %}
+
     {% if can_modify %}
     <div class="card">
       <div class="card-header">✏️ Request Modification</div>
@@ -74,7 +144,7 @@
     </div>
     {% endif %}
 
-    {% if order.status == 'DELIVERED' %}
+    {% if order.status in ['DELIVERED', 'PICKED_UP', 'SERVED', 'COMPLETED'] %}
     <div class="card">
       <div class="card-header">⭐ Review Delivered Items</div>
       <div class="card-body" style="display:flex;flex-direction:column;gap:0.9rem">
@@ -107,8 +177,11 @@
         {% if order.discount > 0 %}<div class="flex justify-between mb-1" style="color:var(--sage)"><span>Discount</span><span>−₹{{ order.discount|int }}</span></div>{% endif %}
         {% if order.loyalty_discount > 0 %}<div class="flex justify-between mb-1" style="color:var(--sage)"><span>Loyalty Discount</span><span>−₹{{ order.loyalty_discount|int }}</span></div>{% endif %}
         <div class="flex justify-between mb-1"><span class="text-muted">Taxable Value</span><span>₹{{ '%.2f'|format(taxable_amount or 0) }}</span></div>
-        <div class="flex justify-between mb-1"><span class="text-muted">CGST ({{ ((order.gst_rate or 0) / 2)|round(3) }}%)</span><span>₹{{ '%.2f'|format(cgst_amount or 0) }}</span></div>
-        <div class="flex justify-between mb-1"><span class="text-muted">SGST ({{ ((order.gst_rate or 0) / 2)|round(3) }}%)</span><span>₹{{ '%.2f'|format(sgst_amount or 0) }}</span></div>
+        {% set cgst_pct = ((order.gst_rate or 0) / 2) %}
+        {% set sgst_pct = ((order.gst_rate or 0) / 2) %}
+        {% macro fmt_pct(v) -%}{{ '%g' % (v|float) }}{%- endmacro %}
+        <div class="flex justify-between mb-1"><span class="text-muted">CGST ({{ fmt_pct(cgst_pct) }}%)</span><span>₹{{ '%.2f'|format(cgst_amount or 0) }}</span></div>
+        <div class="flex justify-between mb-1"><span class="text-muted">SGST ({{ fmt_pct(sgst_pct) }}%)</span><span>₹{{ '%.2f'|format(sgst_amount or 0) }}</span></div>
         <div class="flex justify-between mb-1"><span class="text-muted">Delivery</span><span>{% if order.delivery_charge == 0 %}FREE{% else %}₹{{ order.delivery_charge|int }}{% endif %}</span></div>
         <div class="divider"></div>
         <div class="flex justify-between"><span style="font-weight:600">Total</span><span style="font-family:var(--font-display);font-size:1.3rem;font-weight:700;color:var(--caramel)">₹{{ order.total|int }}</span></div>
@@ -132,7 +205,7 @@
       {% endif %}
       {% if pending_payment_link %}
       <a href="{{ url_for('customer.payment_link_page', token=pending_payment_link.token) }}" class="btn btn-outline btn-block mt-3">Continue to Payment Page</a>
-      <p class="text-sm text-muted mt-1">This order payment stays pending until your gateway integration is connected.</p>
+      <p class="text-sm text-muted mt-1">{{ 'The bakery will confirm payment before preparing your gifts.' if order.gift_details or order.bulk_destinations else 'The bakery will confirm your online payment.' }}</p>
       {% endif %}
     </div>
   </div>

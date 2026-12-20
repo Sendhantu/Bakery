@@ -3,13 +3,13 @@
 {% block content %}
 <div class="page-wrap" data-live-refresh="5000" data-live-refresh-source="{{ url_for('customer.order_detail', order_id=order.id) }}" data-current-order-id="{{ order.id }}">
 <div class="container">
-  <div class="flex justify-between items-center mb-4">
+  <div class="flex justify-between items-center mb-4 flex-wrap">
     <div>
       <h1 class="section-title">Order #{{ order.order_number }}</h1>
       <p class="text-muted">Placed on {{ order.placed_at.strftime('%d %B %Y at %I:%M %p') }} · CGST ₹{{ '%.2f'|format(order.cgst_amount or ((order.gst_amount or 0) / 2)) }} · SGST ₹{{ '%.2f'|format(order.sgst_amount or ((order.gst_amount or 0) / 2)) }}</p>
     </div>
-    <div class="flex gap-2 flex-wrap">
-      <span class="badge badge-green">Realtime updates</span>
+    <div class="order-header-actions">
+      <span class="badge badge-green realtime-updates-badge">Realtime updates</span>
       <a href="{{ url_for('customer.track_order', token=order.tracking_token) }}" class="btn btn-outline btn-sm">Track Order</a>
       <a href="{{ url_for('customer.invoice', order_id=order.id) }}" class="btn btn-outline btn-sm" target="_blank">🧾 Invoice</a>
       <a href="{{ url_for('customer.order_history') }}" class="btn btn-ghost btn-sm">← Back</a>

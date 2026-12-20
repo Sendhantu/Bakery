@@ -60,7 +60,7 @@ class PaymentService:
         if subtotal_value < float(coupon.min_order_value):
             return {
                 "valid": False,
-                "message": f"Minimum order ₹{coupon.min_order_value} required.",
+                "message": f"Add ₹{float(coupon.min_order_value) - subtotal_value:.2f} more to use this offer (minimum ₹{coupon.min_order_value}).",
             }
 
         prior_order_count = 0
@@ -87,10 +87,11 @@ class PaymentService:
         else:
             discount = float(coupon.discount_value)
 
+        discount = min(subtotal_value, discount)
         return {
             "valid": True,
             "discount": discount,
-            "message": f"Coupon applied! You save ₹{discount:.0f}",
+            "message": f"Coupon applied! You save ₹{discount:.2f}",
         }
 
     def confirm_counter_payment(

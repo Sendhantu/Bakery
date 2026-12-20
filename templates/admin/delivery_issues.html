@@ -1,0 +1,193 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Issues — Admin{% endblock %}
+{% block content %}
+<section class="delivery-issues-page">
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Delivery Issues</h1>
+    </div>
+    <div class="flex gap-2 flex-wrap">
+      <a href="{{ url_for('admin.delivery_history') }}" class="btn btn-outline">Delivery History</a>
+      <a href="{{ url_for('admin.delivery_issues_export', status=filters.status, type=filters.issue_type, branch_id=filters.branch_id) }}" class="btn btn-ghost">Export CSV</a>
+    </div>
+  </div>
+</section>
+
+<div class="delivery-issues-stats">
+  {% for value, label in status_choices %}
+  <a class="delivery-issues-stat {% if value == 'open' %}rose{% elif value == 'in_progress' %}orange{% elif value == 'resolved' %}green{% else %}brown{% endif %}" href="{{ url_for('admin.delivery_issues', status=value, type=filters.issue_type, branch_id=filters.branch_id) }}">
+    <span class="delivery-issues-stat-value">{{ status_counts.get(value, 0) }}</span>
+    <span class="delivery-issues-stat-label">{{ label }}</span>
+  </a>
+  {% endfor %}
+</div>
+
+<div class="delivery-issues-toolbar">
+  <button type="button" class="btn btn-primary" data-issue-create>+ Report an Issue</button>
+</div>
+
+<div class="card mb-4">
+  <div class="card-body">
+    <form method="GET" action="{{ url_for('admin.delivery_issues') }}" class="delivery-issues-filters">
+      <div class="form-group">
+        <label class="form-label">Status</label>
+        <select class="form-control" name="status" onchange="this.form.submit()">
+          <option value="">All statuses</option>
+          {% for value, label in status_choices %}
+          <option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Issue Type</label>
+        <select class="form-control" name="type" onchange="this.form.submit()">
+          <option value="">All issue types</option>
+          {% for value, label in type_choices %}
+          <option value="{{ value }}" {% if filters.issue_type == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% if branches|length > 1 %}
+      <div class="form-group">
+        <label class="form-label">Branch</label>
+        <select class="form-control" name="branch_id" onchange="this.form.submit()">
+          <option value="">All branches</option>
+          {% for branch in branches %}
+          <option value="{{ branch.id }}" {% if filters.branch_id == branch.id %}selected{% endif %}>{{ branch.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endif %}
+      <div class="form-group">
+        <button class="btn btn-primary" type="submit">Apply Filters</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">Delivery Issues ({{ issues|length }})</div>
+  <div class="table-responsive">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Issue #</th>
+          <th>Order #</th>
+          <th>Issue Type</th>
+          <th>Description</th>
+          <th>Status</th>
+          <th>Reported Date</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for issue in issues %}
+        <tr>
+          <td>#{{ issue.id }}</td>
+          <td>
+            {% if issue.order %}
+            <a href="{{ url_for('admin.order_detail', order_id=issue.order_id) }}">{{ issue.order.order_number }}</a>
+            {% else %}-{% endif %}
+          </td>
+          <td>{{ issue.type_label }}</td>
+          <td class="delivery-issues-desc" title="{{ issue.description or '' }}">{{ issue.description or '—' }}</td>
+          <td><span class="admin-status-badge" data-status="{{ (issue.status or 'open')|lower }}">{{ issue.status_label }}</span></td>
+          <td>{{ issue.created_at.strftime('%d %b %Y %H:%M') if issue.created_at else '-' }}</td>
+          <td><a class="btn btn-sm btn-outline" href="{{ url_for('admin.delivery_issue_detail', issue_id=issue.id) }}">View</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-center text-muted">No delivery issues found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div id="report-issue-modal" class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="report-issue-modal-title" hidden>
+  <div class="agent-modal-backdrop" data-modal-close></div>
+  <div class="agent-modal-dialog" role="document">
+    <div class="agent-modal-header">
+      <h3 id="report-issue-modal-title" class="agent-modal-title">Report an Issue</h3>
+      <button type="button" class="agent-modal-close" data-modal-close aria-label="Close">&times;</button>
+    </div>
+    <div class="agent-modal-body">
+      <form method="POST" action="{{ url_for('admin.delivery_issues') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="create">
+        <div class="form-group">
+          <label class="form-label">Order Number</label>
+          <input class="form-control" type="text" name="order_number" placeholder="e.g. SC-10023" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Issue Type</label>
+          <select class="form-control" name="issue_type">
+            {% for value, label in type_choices %}
+            <option value="{{ value }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Description</label>
+          <input class="form-control" type="text" name="description" placeholder="What went wrong?">
+        </div>
+        <div class="agent-modal-actions">
+          <button type="button" class="btn btn-outline" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Report Issue</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  if (window.__issuesPageModalBound === '1') return;
+  window.__issuesPageModalBound = '1';
+
+  function openModal(id) {
+    var m = document.getElementById(id);
+    if (!m) return;
+    m.hidden = false;
+    var body = m;
+    requestAnimationFrame(function () {
+      body.classList.add('is-open');
+      document.body.classList.add('no-scroll');
+      var first = m.querySelector('input:not([type=hidden]), select');
+      if (first && first.focus) first.focus();
+    });
+  }
+  function closeModal(m) {
+    m.classList.remove('is-open');
+    document.body.classList.remove('no-scroll');
+  }
+
+  document.addEventListener('click', function (e) {
+    var createBtn = e.target.closest('[data-issue-create]');
+    if (createBtn) {
+      e.preventDefault();
+      openModal('report-issue-modal');
+      return;
+    }
+    var closeBtn = e.target.closest('[data-modal-close]');
+    var modal = e.target.closest('.agent-modal');
+    if (closeBtn && modal && !modal.hidden) { closeModal(modal); return; }
+    if (e.target.classList && e.target.classList.contains('agent-modal') && e.target.classList.contains('is-open')) {
+      closeModal(e.target);
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var openModal = document.querySelector('.agent-modal.is-open');
+    if (openModal) {
+      e.preventDefault();
+      closeModal(openModal);
+    }
+  });
+})();
+</script>
+{% endblock %}

@@ -11,7 +11,7 @@
   <meta property="og:description" content="{% block og_description %}{{ self.meta_description() }}{% endblock %}">
   <meta property="og:url" content="{{ request.url }}">
   <meta name="twitter:card" content="summary">
-  <meta name="theme-color" content="#5C3D2E">
+  <meta name="theme-color" content="{% block theme_color %}#5C3D2E{% endblock %}">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -39,50 +39,99 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   {% block head %}{% endblock %}
 </head>
-<body data-authenticated="{{ 'true' if current_user.is_authenticated else 'false' }}" data-login-url="{{ url_for('auth.login') }}" data-user-role="{{ current_user.role if current_user.is_authenticated else 'guest' }}" data-page-role="{{ current_portal_role }}">
+<body{% block body_class %}{% endblock %} data-authenticated="{{ 'true' if current_user.is_authenticated else 'false' }}" data-login-url="{{ url_for('auth.login') }}" data-user-role="{{ current_user.role if current_user.is_authenticated else 'guest' }}" data-page-role="{{ current_portal_role }}">
 
 <a href="#main-content" class="skip-link">Skip to main content</a>
 
 <!-- NAVBAR -->
-<nav class="navbar{% if current_portal_role != 'customer' %} navbar--ops{% endif %}">
+{% set is_customer_home = current_portal_role == 'customer' and request.endpoint == 'customer.home' %}
+<nav class="navbar{% if current_portal_role != 'customer' %} navbar--ops{% endif %}"{% if is_customer_home %} aria-label="Main navigation"{% endif %}>
   {% if current_portal_role == 'customer' %}
-    <a href="{{ url_for('customer.home') }}" class="navbar-brand">🎂 Sweet<span>Crumbs</span></a>
+    {% set cart_icon %}
+      {% if is_customer_home %}
+        <svg class="home-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 3h3l2.4 11.2a1 1 0 0 0 1 .8h9.8a1 1 0 0 0 1-.8L21 7H6"/>
+          <circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/>
+        </svg>
+      {% else %}🛒{% endif %}
+    {% endset %}
+    <a href="{{ url_for('customer.home') }}" class="navbar-brand">
+      {% if is_customer_home %}
+        <svg class="home-nav-icon home-brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 13a2 2 0 0 1 0-4h1a2.8 2.8 0 0 1 2.4-3.1c.4-1.8 2-3.3 4.7-3.7-.3 1.5.6 2.6 2 3.1A3.5 3.5 0 0 1 18 9h1a2 2 0 0 1 0 4H5Zm1 0 2 8h8l2-8m-8 3 .5 2.5m3-2.5-.5 2.5"/>
+        </svg>
+        <span class="home-brand-wordmark">SweetCrumbs</span>
+      {% else %}🎂 Sweet<span>Crumbs</span>{% endif %}
+    </a>
 
-    <ul class="nav-links" id="nav-links">
+    <ul class="nav-links" id="nav-links" aria-label="Customer navigation">
       {% if current_user.is_authenticated and current_user.role == 'delivery' %}
         <li><a href="{{ url_for('delivery.dashboard') }}" {% if request.endpoint == 'delivery.dashboard' %}class="active"{% endif %}>Dispatch</a></li>
         <li><a href="{{ url_for('delivery.history') }}" {% if request.endpoint == 'delivery.history' %}class="active"{% endif %}>History</a></li>
+        {% if is_customer_home %}
+          <li class="mobile-nav-only"><a href="{{ portal_urls.delivery }}/delivery/">My Deliveries</a></li>
+          <li class="mobile-nav-only"><a href="{{ url_for('auth.logout') }}">Logout</a></li>
+        {% endif %}
       {% else %}
-        <li><a href="{{ url_for('customer.home') }}" {% if request.endpoint == 'customer.home' %}class="active"{% endif %}>Discover</a></li>
-        <li><a href="{{ url_for('customer.products') }}" {% if request.endpoint == 'customer.products' %}class="active"{% endif %}>Shop</a></li>
+        <li><a href="{{ url_for('customer.home') }}" {% if request.endpoint == 'customer.home' %}class="active" aria-current="page"{% endif %}>Home</a></li>
+        <li><a href="{{ url_for('customer.products') }}" {% if request.endpoint == 'customer.products' and request.args.get('occasion') != 'custom' %}class="active"{% endif %}>Shop</a></li>
+        <li><a href="{{ url_for('customer.custom_cake') }}" {% if request.endpoint == 'customer.custom_cake' %}class="active"{% endif %}>Custom Cakes</a></li>
         <li><a href="{{ url_for('customer.gift_cards') }}" {% if request.endpoint == 'customer.gift_cards' %}class="active"{% endif %}>Gift Cards</a></li>
         {% if current_user.is_authenticated %}
           {% if current_user.role == 'admin' %}
             <li><a href="{{ portal_urls.admin }}/admin/">Admin</a></li>
           {% endif %}
-          <li><a href="{{ url_for('customer.order_history') }}">Orders</a></li>
+          <li class="desktop-nav-extra"><a href="{{ url_for('customer.order_history') }}">Orders</a></li>
+        {% endif %}
+        {% if current_user.is_authenticated and (current_user.role == 'customer' or is_customer_home) %}
+          <li class="mobile-nav-only"><a href="{{ url_for('customer.order_history') }}">My Orders</a></li>
+          <li class="mobile-nav-only"><a href="{{ url_for('auth.profile') }}">Account</a></li>
+          <li class="mobile-nav-only"><a href="{{ url_for('customer.wishlist') }}">Wishlist</a></li>
+          <li class="mobile-nav-only"><a href="{{ url_for('customer.notifications') }}">Notifications</a></li>
+          <li class="mobile-nav-only"><a href="{{ url_for('customer.subscription') }}">Membership</a></li>
+          {% if is_customer_home %}
+            <li class="mobile-nav-only"><a href="{{ url_for('customer.loyalty_points') }}">Loyalty Points</a></li>
+            <li class="mobile-nav-only"><a href="{{ url_for('customer.recurring_subscriptions') }}">Recurring Orders</a></li>
+          {% endif %}
+          <li class="mobile-nav-only"><a href="{{ url_for('customer.chat') }}">Support</a></li>
+          <li class="mobile-nav-only"><a href="{{ url_for('auth.logout') }}">Sign out</a></li>
+        {% elif not current_user.is_authenticated %}
+          <li class="mobile-nav-only mobile-nav-auth"><a href="{{ url_for('auth.login') }}">Login</a></li>
+          <li class="mobile-nav-only mobile-nav-auth"><a href="{{ url_for('auth.register') }}">Register</a></li>
         {% endif %}
       {% endif %}
     </ul>
 
     <div class="navbar-actions">
+      <button type="button" class="nav-icon-btn nav-search-toggle" data-nav-search-toggle
+              aria-label="Search products" aria-controls="nav-search-panel" aria-expanded="false">
+        {% if is_customer_home %}
+          <svg class="home-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>
+          </svg>
+        {% else %}
+          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        {% endif %}
+      </button>
       {% if current_user.is_authenticated and current_user.role == 'delivery' %}
         <a href="{{ portal_urls.delivery }}/delivery/" class="btn btn-outline btn-sm">My Deliveries</a>
         <a href="{{ url_for('auth.logout') }}" class="btn btn-primary btn-sm">Logout</a>
       {% elif current_user.is_authenticated %}
-        <a href="{{ url_for('customer.wishlist') }}" class="nav-icon-btn" title="Wishlist">❤️</a>
-        <a href="{{ url_for('customer.cart') }}" class="nav-icon-btn" title="Cart">
-          🛒
+        <a href="{{ url_for('customer.cart') }}" class="nav-icon-btn" title="Cart" aria-label="Cart">
+          {{ cart_icon }}
           <span class="badge-count cart-count hidden">0</span>
         </a>
-        <a href="{{ url_for('customer.notifications') }}" class="nav-icon-btn" title="Notifications">🔔
-          {% if unread_notifs > 0 %}<span class="badge-count">{{ unread_notifs }}</span>{% endif %}
-        </a>
-        <a href="{{ url_for('auth.profile') }}" class="btn btn-outline btn-sm">Profile</a>
         <div class="nav-user-menu">
           <button type="button" class="nav-icon-btn nav-user-trigger" id="user-menu-btn" title="Account" aria-haspopup="true" aria-expanded="false" aria-controls="user-dropdown">
-            <span class="nav-user-trigger-icon">👤</span>
-            {{ current_user.name.split()[0] }}
+            {% if is_customer_home %}
+              <svg class="home-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="8" r="3.5"/><path d="M5 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"/>
+              </svg>
+              <span class="home-nav-user-name">{{ current_user.name.split()[0] }}</span>
+            {% else %}
+              <span class="nav-user-trigger-icon">👤</span>
+              {{ current_user.name.split()[0] }}
+            {% endif %}
             <span class="nav-user-trigger-caret">▾</span>
           </button>
           <div class="user-dropdown" id="user-dropdown" role="menu">
@@ -91,9 +140,15 @@
               <div class="user-dropdown-email">{{ current_user.email }}</div>
             </div>
             <ul class="user-dropdown-list">
-              <li><a href="{{ url_for('auth.profile') }}" class="user-dropdown-link">👤 Profile</a></li>
+              <li><a href="{{ url_for('auth.profile') }}" class="user-dropdown-link">👤 Account profile</a></li>
               <li><a href="{{ url_for('customer.order_history') }}" class="user-dropdown-link">📦 My Orders</a></li>
+              <li><a href="{{ url_for('customer.wishlist') }}" class="user-dropdown-link">❤️ Wishlist</a></li>
+              <li><a href="{{ url_for('customer.notifications') }}" class="user-dropdown-link">🔔 Notifications{% if unread_notifs > 0 %} ({{ unread_notifs }}){% endif %}</a></li>
+              <li><a href="{{ url_for('customer.order_history') }}" class="user-dropdown-link">📦 My Orders</a></li>
+              <li><a href="{{ url_for('customer.wishlist') }}" class="user-dropdown-link">❤️ Wishlist</a></li>
+              <li><a href="{{ url_for('customer.notifications') }}" class="user-dropdown-link">🔔 Notifications{% if unread_notifs > 0 %} ({{ unread_notifs }}){% endif %}</a></li>
               <li><a href="{{ url_for('customer.subscription') }}" class="user-dropdown-link">⭐ Membership</a></li>
+              <li><a href="{{ url_for('customer.loyalty_points') }}" class="user-dropdown-link">🏅 Loyalty Points</a></li>
               <li><a href="{{ url_for('customer.gift_cards') }}" class="user-dropdown-link">🎁 Gift Cards</a></li>
               <li><a href="{{ url_for('customer.recurring_subscriptions') }}" class="user-dropdown-link">🔁 Recurring Orders</a></li>
               <li><a href="{{ url_for('customer.chat') }}" class="user-dropdown-link">💬 Support</a></li>
@@ -104,11 +159,11 @@
           </div>
         </div>
       {% else %}
-        <a href="{{ url_for('customer.cart') }}" class="nav-icon-btn" title="Cart">🛒</a>
-        <a href="{{ url_for('auth.login') }}" class="btn btn-outline btn-sm">Login</a>
-        <a href="{{ url_for('auth.register') }}" class="btn btn-primary btn-sm">Register</a>
+        <a href="{{ url_for('customer.cart') }}" class="nav-icon-btn" title="Cart" aria-label="Cart">{{ cart_icon }}<span class="badge-count cart-count hidden">0</span></a>
+        <a href="{{ url_for('auth.login') }}" class="btn btn-outline btn-sm desktop-nav-utility">Login</a>
+        <a href="{{ url_for('auth.register') }}" class="btn btn-primary btn-sm desktop-nav-utility">Register</a>
       {% endif %}
-      <button class="hamburger" id="hamburger" aria-label="Menu">
+      <button class="hamburger" id="hamburger" type="button" aria-label="Menu" aria-controls="nav-links" aria-expanded="false">
         <span></span><span></span><span></span>
       </button>
     </div>
@@ -140,13 +195,31 @@
   {% endif %}
 </nav>
 
+{% if current_portal_role == 'customer' %}
+{% include 'customer/_ai_shop_widget.html' %}
+<div class="nav-search-panel" id="nav-search-panel" hidden>
+  <form class="nav-search-form" action="{{ url_for('customer.products') }}" method="get" role="search">
+    <i class="fa-solid fa-magnifying-glass nav-search-form-icon" aria-hidden="true"></i>
+    <input type="search" name="q" class="nav-search-input" placeholder="Search cakes, cookies, breads…" aria-label="Search products" autocomplete="off" value="{{ request.args.get('q', '') if request.endpoint == 'customer.products' else '' }}">
+    <button type="submit" class="btn btn-caramel btn-sm nav-search-submit">Search</button>
+  </form>
+</div>
+{% endif %}
+
 <!-- FLASH MESSAGES -->
-<div class="flash-container" aria-live="polite" aria-relevant="additions">
+{% set admin_login_flash = request.endpoint == 'auth.login' and current_portal_role == 'admin' %}
+<div class="flash-container{% if admin_login_flash %} admin-login-toast-container{% endif %}" aria-live="polite" aria-relevant="additions">
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% for category, message in messages %}
-      <div class="flash-msg flash-{{ category }}">
+      <div class="flash-msg flash-{{ category }}{% if admin_login_flash %} admin-login-toast{% endif %}"{% if admin_login_flash %} role="alert"{% endif %}>
+        {% if admin_login_flash %}
+        <span class="admin-login-toast-icon" aria-hidden="true">i</span>
+        <span class="admin-login-toast-message">{{ message }}</span>
+        <button type="button" class="admin-login-toast-close" data-flash-dismiss aria-label="Dismiss notification">&times;</button>
+        {% else %}
         <span>{% if category == 'success' %}✅{% elif category == 'danger' %}❌{% elif category == 'warning' %}⚠️{% else %}ℹ️{% endif %}</span>
         <span>{{ message }}</span>
+        {% endif %}
       </div>
     {% endfor %}
   {% endwith %}
@@ -162,13 +235,15 @@
       </div>
       <button type="button" class="mini-cart-close" data-mini-cart-close aria-label="Close">✕</button>
     </div>
-    <div class="mini-cart-added" id="mini-cart-added"></div>
+    <div class="mini-cart-scroll">
+      <div class="mini-cart-added" id="mini-cart-added"></div>
+      <div class="mini-cart-list" id="mini-cart-list"></div>
+    </div>
     <div class="mini-cart-summary">
       <div class="mini-cart-row"><span>Items</span><strong id="mini-cart-count">0</strong></div>
       <div class="mini-cart-row"><span>Subtotal</span><strong id="mini-cart-subtotal">₹0</strong></div>
     </div>
     <div class="mini-cart-free-delivery" id="mini-cart-free-delivery"></div>
-    <div class="mini-cart-list" id="mini-cart-list"></div>
     <div class="mini-cart-actions">
       <a href="{{ url_for('customer.cart') }}" class="btn btn-outline btn-block">View Cart</a>
       <a href="{{ url_for('customer.checkout') }}" class="btn btn-primary btn-block" id="mini-cart-checkout">Checkout</a>
@@ -181,31 +256,53 @@
 
 <!-- FOOTER -->
 {% block footer %}
+{% set whatsapp_href = store_details.whatsapp_url if store_details.whatsapp_url else 'https://wa.me/' ~ (store_details.phone_tel|replace('+', '')|replace(' ', '')) %}
+{% set footer_contact %}
+<a class="footer-whatsapp-link" href="{{ whatsapp_href }}" target="_blank" rel="noopener noreferrer">Chat on WhatsApp</a>
+<a class="footer-phone" href="tel:{{ store_details.phone_tel }}"><i class="fa-solid fa-phone" aria-hidden="true"></i> {{ store_details.phone }}</a>
+<div class="footer-hours">
+  <div class="footer-hours-title">Opening Hours</div>
+  <div>{{ store_details.hours }}</div>
+</div>
+<div class="footer-visit">
+  <div class="footer-visit-title">Visit Us</div>
+  <div>{{ store_details.name }}</div>
+  <div>{{ store_details.address_line1 }}, {{ store_details.address_line2 }}</div>
+  <div>{{ store_details.city }} - {{ store_details.pincode }}</div>
+</div>
+{% endset %}
 <footer class="footer">
   <div class="container">
     <div class="footer-grid">
-      <div>
+      <div class="footer-col footer-col--brand">
         <div class="footer-brand">🎂 SweetCrumbs</div>
         <p class="footer-desc">Artisan baked goods crafted with love. From decadent cakes to crusty sourdoughs — made fresh, delivered warm.</p>
-        <div class="flex gap-2">
+        <div class="footer-socials">
+          <a href="{{ whatsapp_href }}" target="_blank" rel="noopener noreferrer" class="footer-social-icon" aria-label="Chat with us on WhatsApp"><i class="fa-brands fa-whatsapp" aria-hidden="true"></i></a>
           {% if store_details.instagram_url %}
-          <a href="{{ store_details.instagram_url }}" target="_blank" rel="noopener noreferrer" class="footer-social-link" aria-label="Instagram"><i class="fa-brands fa-instagram"></i></a>
+          <a href="{{ store_details.instagram_url }}" target="_blank" rel="noopener noreferrer" class="footer-social-icon" aria-label="Follow us on Instagram"><i class="fa-brands fa-instagram" aria-hidden="true"></i></a>
+          {% else %}
+          <span class="footer-social-icon" aria-hidden="true"><i class="fa-brands fa-instagram"></i></span>
           {% endif %}
           {% if store_details.facebook_url %}
-          <a href="{{ store_details.facebook_url }}" target="_blank" rel="noopener noreferrer" class="footer-social-link" aria-label="Facebook"><i class="fa-brands fa-facebook"></i></a>
+          <a href="{{ store_details.facebook_url }}" target="_blank" rel="noopener noreferrer" class="footer-social-icon" aria-label="Follow us on Facebook"><i class="fa-brands fa-facebook" aria-hidden="true"></i></a>
+          {% else %}
+          <span class="footer-social-icon" aria-hidden="true"><i class="fa-brands fa-facebook"></i></span>
           {% endif %}
-          <a href="tel:{{ store_details.phone_tel }}" class="footer-social-link" aria-label="Call {{ store_details.phone }}"><i class="fa-solid fa-phone"></i></a>
         </div>
+        {% if not is_customer_home %}{{ footer_contact }}{% endif %}
       </div>
-      <div>
+      <div class="footer-col">
         <div class="footer-heading">Shop</div>
         <ul class="footer-links">
+          <li><a href="{{ url_for('customer.celebration_box') }}">Celebration Boxes</a></li>
+          <li><a href="{{ url_for('customer.corporate_orders') }}">Corporate Orders</a></li>
           {% for cat in categories %}
-          <li><a href="{{ url_for('customer.products', category=cat.id) }}">{{ cat.icon }} {{ cat.name }}</a></li>
+          <li><a href="{{ url_for('customer.products', category=cat.id) }}">{{ cat.name }}</a></li>
           {% endfor %}
         </ul>
       </div>
-      <div>
+      <div class="footer-col">
         <div class="footer-heading">Account</div>
         <ul class="footer-links">
           <li><a href="{{ url_for('auth.register') }}">Register</a></li>
@@ -216,24 +313,24 @@
           <li><a href="{{ url_for('customer.recurring_subscriptions') }}">Recurring Orders</a></li>
         </ul>
       </div>
-      <div>
+      <div class="footer-col">
         <div class="footer-heading">Support</div>
         <ul class="footer-links">
-          <li><a href="{{ url_for('customer.chat') }}">💬 Support</a></li>
-          <li><a href="tel:{{ store_details.phone_tel }}">📞 Call: {{ store_details.phone }}</a></li>
+          <li><a href="{{ url_for('customer.chat') }}">Support</a></li>
           <li><a href="{{ url_for('customer.products') }}">Shop &amp; delivery</a></li>
+          <li><a href="{{ url_for('customer.subscription') }}">Membership help</a></li>
         </ul>
-        <div class="footer-visit">
-          <div class="footer-visit-title">Visit Us</div>
-          <div>{{ store_details.name }}</div>
-          <div>{{ store_details.address_line1 }}, {{ store_details.address_line2 }}</div>
-          <div>{{ store_details.city }} - {{ store_details.pincode }}</div>
-        </div>
       </div>
+      {% if is_customer_home %}
+      <div class="footer-col footer-col--contact">
+        <div class="footer-heading">Contact &amp; Hours</div>
+        {{ footer_contact }}
+      </div>
+      {% endif %}
     </div>
     <div class="footer-bottom">
       <span>© {{ current_year }} SweetCrumbs Bakery. All rights reserved.</span>
-      <span>Made with ❤️ and 🧈</span>
+      <span>FSSAI Lic. No. {{ store_details.fssai }}</span>
     </div>
   </div>
 </footer>
@@ -265,6 +362,7 @@
 </script>
 {% endif %}
 <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+<script defer src="{{ url_for('static', filename='js/celebration-ui.js') }}"></script>
 <script>
   (function () {
     const userBtn = document.querySelector('#user-menu-btn');
@@ -276,6 +374,10 @@
     }
     userBtn?.addEventListener('click', function (e) {
       e.stopPropagation();
+      if (document.body.classList.contains('customer-home')) {
+        document.querySelector('[data-nav-search-toggle][aria-expanded="true"]')?.click();
+        document.querySelector('#hamburger[aria-expanded="true"]')?.click();
+      }
       const isOpen = userDrop?.classList.contains('is-open');
       setUserMenuOpen(!isOpen);
     });
@@ -285,6 +387,56 @@
     });
   })();
 </script>
+<script>
+  (function () {
+    const toggle = document.querySelector('[data-nav-search-toggle]');
+    const panel = document.querySelector('#nav-search-panel');
+    const input = panel ? panel.querySelector('.nav-search-input') : null;
+    if (!toggle || !panel) return;
+    function setOpen(open) {
+      panel.hidden = !open;
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open && input) input.focus();
+    }
+    toggle.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (document.body.classList.contains('customer-home') && panel.hidden) {
+        document.querySelector('#hamburger[aria-expanded="true"]')?.click();
+        document.querySelector('#user-menu-btn[aria-expanded="true"]')?.click();
+      }
+      setOpen(panel.hidden);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !panel.hidden) {
+        setOpen(false);
+        if (document.body.classList.contains('customer-home')) toggle.focus();
+      }
+    });
+    document.addEventListener('click', function (e) {
+      if (panel.hidden) return;
+      if (!panel.contains(e.target) && !toggle.contains(e.target)) setOpen(false);
+    });
+  })();
+</script>
+{% if is_customer_home %}
+<script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const menuToggle = document.querySelector('#hamburger');
+    const menu = document.querySelector('#nav-links');
+    menuToggle.addEventListener('click', () => {
+      if (menuToggle.getAttribute('aria-expanded') === 'true') menu.querySelector('a')?.focus();
+    });
+    menu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') menuToggle.focus();
+    });
+    menu.addEventListener('focusout', (event) => {
+      if (event.relatedTarget && !menu.contains(event.relatedTarget) && event.relatedTarget !== menuToggle) {
+        if (menuToggle.getAttribute('aria-expanded') === 'true') menuToggle.click();
+      }
+    });
+  });
+</script>
+{% endif %}
 {% block scripts %}{% endblock %}
 <script>
   // Trigger server-side offline sync when navigator becomes online (for admin/delivery portals)

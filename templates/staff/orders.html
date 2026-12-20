@@ -1,0 +1,45 @@
+{% extends "staff/base_staff.html" %}
+{% block title %}Walk-in Orders{% endblock %}
+{% block content %}
+<div class="staff-card">
+    <div class="staff-card__header">
+        <div>
+            <h2 class="h5 mb-0">Walk-in Orders</h2>
+            <p class="text-muted mb-0 small">Showing recent counter orders</p>
+        </div>
+        <div class="d-flex gap-2">
+            <a href="{{ url_for('staff.orders', mine='1') }}" class="btn btn-sm btn-outline-secondary {% if my_only %}active{% endif %}">My Orders</a>
+            <a href="{{ url_for('staff.orders') }}" class="btn btn-sm btn-outline-secondary {% if not my_only %}active{% endif %}">All (Branch)</a>
+        </div>
+    </div>
+    <div class="staff-card__body">
+        <div class="table-responsive">
+            <table class="table table-hover align-middle">
+                <thead>
+                    <tr><th>Order #</th><th>Time</th><th>Status</th><th>Payment</th><th>Total</th><th></th></tr>
+                </thead>
+                <tbody>
+                    {% for o in orders %}
+                    <tr>
+                        <td class="fw-semibold">{{ o.order_number }}</td>
+                        <td>{{ o.created_at.strftime('%d %b %H:%M') if o.created_at }}</td>
+                        <td>{{ o.status }}</td>
+                        <td>{{ o.payment_status }}{% if o.payment_method %} ({{ o.payment_method }}){% endif %}</td>
+                        <td>₹{{ '%.2f'|format(o.total) }}</td>
+                        <td class="text-end">
+                            {% if o.payment_status != 'PAID' %}
+                            <a class="btn btn-sm btn-primary" href="{{ url_for('staff.pos_payment', order_id=o.id) }}">Collect</a>
+                            {% else %}
+                            <a class="btn btn-sm btn-outline-primary" href="{{ url_for('staff.pos_receipt', order_id=o.id) }}">Receipt</a>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="6" class="text-center text-muted">No orders found</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

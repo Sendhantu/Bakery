@@ -1,130 +1,273 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Delivery Cash Ledger — Admin{% endblock %}
 {% block content %}
-<div class="flex justify-between items-center mb-4 flex-wrap gap-2">
-  <div>
-    <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown)">Delivery Cash Ledger</h1>
-    <p class="text-muted">Track COD cash collected by riders, store handovers, and shortage recovery.</p>
+<div class="dcash-page">
+  <div class="dcash-toolbar">
+    <div>
+      <h1 class="dcash-title">Delivery Cash Ledger</h1>
+      <p class="dcash-subtitle">Track COD cash collected by riders, store handovers, and shortage recovery.</p>
+    </div>
+    <a href="{{ url_for('admin.agents') }}" class="btn btn-outline btn-sm">Delivery Agents</a>
   </div>
-  <a href="{{ url_for('admin.agents') }}" class="btn btn-outline btn-sm">Delivery Agents</a>
-</div>
 
-<div class="stat-grid" style="margin-bottom:1.5rem">
-  <div class="stat-card brown">
-    <div class="stat-value">₹{{ total_outstanding|int }}</div>
-    <div class="stat-label">Cash With Riders</div>
+  <div class="stat-grid dcash-summary">
+    <div class="stat-card brown">
+      <div class="stat-value">₹{{ total_outstanding|int }}</div>
+      <div class="stat-label">Cash With Riders</div>
+    </div>
+    <div class="stat-card green">
+      <div class="stat-value">{{ agents|length }}</div>
+      <div class="stat-label">Rider Profiles</div>
+    </div>
   </div>
-  <div class="stat-card green">
-    <div class="stat-value">{{ agents|length }}</div>
-    <div class="stat-label">Rider Profiles</div>
-  </div>
-</div>
 
-<section class="card" style="margin-bottom:1.5rem">
-  <div class="card-header">Rider Balances</div>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Rider</th>
-          <th>Type</th>
-          <th>Cash Balance</th>
-          <th>Cash Handover</th>
-          <th>Shortage Recovery</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for agent in agents %}
-        {% set balance = balances.get(agent.id, 0) %}
-        <tr>
-          <td>
-            <a href="{{ url_for('admin.delivery_cash_ledger', agent_id=agent.id) }}" style="font-weight:700">{{ agent.name }}</a>
-            <div class="text-sm text-muted">{{ agent.phone or 'No phone' }}{% if agent.branch %} · {{ agent.branch.name }}{% endif %}</div>
-          </td>
-          <td>
-            {% if agent.user_id %}
-            <span class="badge badge-blue">Employee</span>
-            {% else %}
-            <span class="badge badge-orange">Delivery Vendor</span>
-            {% endif %}
-          </td>
-          <td>
-            <span class="badge {% if balance > 0 %}badge-orange{% else %}badge-green{% endif %}">₹{{ balance|int }}</span>
-          </td>
-          <td>
-            <form method="POST" action="{{ url_for('admin.delivery_cash_handover', agent_id=agent.id) }}" class="flex gap-2 flex-wrap">
-              <input class="form-control" type="number" name="amount" step="0.01" min="0.01" value="{{ balance }}" style="max-width:120px" {% if balance <= 0 %}disabled{% endif %}>
-              <input class="form-control" name="notes" placeholder="Optional note" style="max-width:180px" {% if balance <= 0 %}disabled{% endif %}>
-              <button type="submit" class="btn btn-primary btn-sm" {% if balance <= 0 %}disabled{% endif %}>Mark Handover</button>
-            </form>
-          </td>
-          <td>
-            <form method="POST" action="{{ url_for('admin.delivery_cash_recover', agent_id=agent.id) }}" class="flex gap-2 flex-wrap">
-              <input class="form-control" type="number" name="amount" step="0.01" min="0.01" value="{{ balance }}" style="max-width:120px" {% if balance <= 0 %}disabled{% endif %}>
-              <select class="form-control" name="recovery_method" style="max-width:190px" {% if balance <= 0 %}disabled{% endif %}>
-                {% if agent.user_id %}<option value="salary_deduction">Deduct Salary</option>{% endif %}
-                <option value="vendor_payout_deduction">Deduct Vendor Payout</option>
-              </select>
-              <input class="form-control" name="notes" placeholder="Reason" style="max-width:180px" {% if balance <= 0 %}disabled{% endif %}>
-              <button type="submit" class="btn btn-outline btn-sm" {% if balance <= 0 %}disabled{% endif %}>Recover</button>
-            </form>
-          </td>
-        </tr>
-        {% else %}
-        <tr><td colspan="5" class="text-center text-muted" style="padding:1rem">No delivery agents yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-
-<section class="card">
-  <div class="card-header">
-    Recent Ledger Entries{% if selected_agent_id %} · Filtered Rider{% endif %}
-  </div>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Rider</th>
-          <th>Order</th>
-          <th>Action</th>
-          <th>Amount</th>
-          <th>Balance After</th>
-          <th>Recorded By</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for entry in entries %}
-        <tr>
-          <td>{{ entry.created_at.strftime('%d %b %Y, %I:%M %p') }}</td>
-          <td>{{ entry.agent.name }}</td>
-          <td>
-            {% if entry.order %}
-            <a href="{{ url_for('admin.order_detail', order_id=entry.order.id) }}">#{{ entry.order.order_number }}</a>
-            {% else %}
-            —
-            {% endif %}
-          </td>
-          <td>
-            <span class="badge {% if entry.action == 'cod_collected' %}badge-orange{% elif entry.action in ['cash_handover', 'salary_deduction', 'vendor_payout_deduction'] %}badge-green{% else %}badge-brown{% endif %}">
-              {% if entry.action == 'cod_collected' %}COD Collected{% elif entry.action == 'cash_handover' %}Cash Handover{% else %}
-              {{ entry.action.replace('_', ' ')|title }}
+  <section class="card dcash-section">
+    <div class="card-header">Rider Balances</div>
+    <div class="table-wrap">
+      <table class="dcash-table">
+        <thead>
+          <tr>
+            <th>Rider</th>
+            <th>Type</th>
+            <th>Collected</th>
+            <th>Handed Over</th>
+            <th>Cash Held</th>
+            <th>Status</th>
+            <th class="dcash-col-actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for agent in agents %}
+          {% set balance = balances.get(agent.id, 0) %}
+          {% set summary = summaries.get(agent.id, {}) %}
+          {% set status = (agent.cash_status or 'COLLECTION_PENDING') %}
+          <tr class="dcash-row" data-dcash-row="{{ agent.id }}">
+            <td>
+              <a href="{{ url_for('admin.delivery_cash_agent', agent_id=agent.id) }}" class="dcash-rider-name">{{ agent.name }}</a>
+              <div class="dcash-rider-meta">{{ agent.phone or 'No phone' }}{% if agent.branch %} · {{ agent.branch.name }}{% endif %}</div>
+            </td>
+            <td>
+              {% if agent.user_id %}
+              <span class="badge badge-blue">Employee</span>
+              {% else %}
+              <span class="badge badge-orange">Delivery Vendor</span>
               {% endif %}
-            </span>
-            {% if entry.recovery_method %}<div class="text-sm text-muted">{{ entry.recovery_method.replace('_', ' ')|title }}</div>{% endif %}
-            {% if entry.notes %}<div class="text-sm text-muted">{{ entry.notes }}</div>{% endif %}
-          </td>
-          <td>₹{{ entry.amount|int }}</td>
-          <td>₹{{ entry.balance_after|int }}</td>
-          <td>{{ entry.recorder.name if entry.recorder else 'System' }}</td>
-        </tr>
-        {% else %}
-        <tr><td colspan="7" class="text-center text-muted" style="padding:1rem">No cash ledger entries yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
+            </td>
+            <td>₹{{ summary.get('cash_collected', 0)|int }}</td>
+            <td>₹{{ summary.get('cash_handed_over', 0)|int }}</td>
+            <td>
+              <span class="badge {% if balance > 0 %}badge-orange{% else %}badge-green{% endif %}">₹{{ balance|int }}</span>
+            </td>
+            <td>
+              <span class="dcash-status dcash-status--{{ 'pending' if balance > 0 else 'muted' }}">{{ status.replace('_',' ')|title }}</span>
+            </td>
+            <td class="dcash-col-actions">
+              <div class="dcash-actions">
+                <button type="button" class="dcash-menu-btn" data-dcash-menu="{{ agent.id }}"
+                        aria-haspopup="true" aria-expanded="false" aria-label="Actions for {{ agent.name }}">
+                  <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
+                </button>
+                <div class="dcash-menu" data-dcash-menu-panel="{{ agent.id }}" hidden>
+                  <a href="{{ url_for('admin.delivery_cash_agent', agent_id=agent.id) }}" class="dcash-menu-item">
+                    <span class="material-symbols-outlined" aria-hidden="true">manage_accounts</span>View Details / Manage Cash
+                  </a>
+                  <button type="button" class="dcash-menu-item" data-dcash-open="handover" data-dcash-agent="{{ agent.id }}">
+                    <span class="material-symbols-outlined" aria-hidden="true">payments</span>Record Handover
+                  </button>
+                  {% if balance > 0 %}
+                  <button type="button" class="dcash-menu-item" data-dcash-open="recover" data-dcash-agent="{{ agent.id }}">
+                    <span class="material-symbols-outlined" aria-hidden="true">price_check</span>Recover Shortage
+                  </button>
+                  {% endif %}
+                </div>
+              </div>
+            </td>
+          </tr>
+          <tr class="dcash-action-row" data-dcash-action="{{ agent.id }}" hidden>
+            <td colspan="7">
+              <form method="POST" action="{{ url_for('admin.delivery_cash_handover', agent_id=agent.id) }}"
+                    class="dcash-form" data-dcash-form="handover" hidden>
+                <div class="dcash-form-title">Record Cash Handover</div>
+                <div class="dcash-fields">
+                  <label class="dcash-field">
+                    <span>Amount</span>
+                    <input class="form-control" type="number" name="amount" step="0.01" min="0.01"
+                           value="{{ balance }}" inputmode="decimal" required>
+                  </label>
+                  <label class="dcash-field">
+                    <span>Note</span>
+                    <input class="form-control" type="text" name="notes" placeholder="Optional note">
+                  </label>
+                </div>
+                <div class="dcash-form-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" data-dcash-cancel>Cancel</button>
+                  <button type="submit" class="btn btn-primary btn-sm">Confirm Handover</button>
+                </div>
+              </form>
+
+              <form method="POST" action="{{ url_for('admin.delivery_cash_recover', agent_id=agent.id) }}"
+                    class="dcash-form" data-dcash-form="recover" hidden>
+                <div class="dcash-form-title">Recover Shortage</div>
+                <div class="dcash-fields">
+                  <label class="dcash-field">
+                    <span>Recovery Amount</span>
+                    <input class="form-control" type="number" name="amount" step="0.01" min="0.01"
+                           value="{{ balance }}" inputmode="decimal" required>
+                  </label>
+                  <label class="dcash-field">
+                    <span>Recovery Method</span>
+                    <select class="form-control" name="recovery_method">
+                      {% if agent.user_id %}<option value="salary_deduction">Deduct Salary</option>{% endif %}
+                      <option value="vendor_payout_deduction">Deduct Vendor Payout</option>
+                    </select>
+                  </label>
+                  <label class="dcash-field dcash-field--wide">
+                    <span>Reason</span>
+                    <input class="form-control" type="text" name="notes" placeholder="Reason for recovery">
+                  </label>
+                </div>
+                <div class="dcash-form-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" data-dcash-cancel>Cancel</button>
+                  <button type="submit" class="btn btn-primary btn-sm">Confirm Recovery</button>
+                </div>
+              </form>
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="7" class="dcash-empty">No delivery agents yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card dcash-section dcash-ledger">
+    <div class="card-header">
+      Recent Ledger Entries{% if selected_agent_id %} · Filtered Rider{% endif %}
+    </div>
+    <div class="table-wrap">
+      <table class="dcash-table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Rider</th>
+            <th>Order</th>
+            <th>Action</th>
+            <th>Amount</th>
+            <th>Balance After</th>
+            <th>Status</th>
+            <th>Recorded By</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in entries %}
+          <tr>
+            <td>{{ entry.created_at.strftime('%d %b %Y, %I:%M %p') }}</td>
+            <td><a href="{{ url_for('admin.delivery_cash_agent', agent_id=entry.agent_id) }}">{{ entry.agent.name }}</a></td>
+            <td>
+              {% if entry.order %}
+              <a href="{{ url_for('admin.order_detail', order_id=entry.order.id) }}">#{{ entry.order.order_number }}</a>
+              {% else %}
+              —
+              {% endif %}
+            </td>
+            <td>
+              <span class="badge {% if entry.action == 'cod_collected' %}badge-orange{% elif entry.action in ['cash_handover', 'salary_deduction', 'vendor_payout_deduction'] %}badge-green{% else %}badge-brown{% endif %}">
+                {{ entry.action_label }}
+              </span>
+              {% if entry.reference %}<div class="text-sm text-muted">Ref: {{ entry.reference }}</div>{% endif %}
+              {% if entry.notes %}<div class="text-sm text-muted">{{ entry.notes }}</div>{% endif %}
+            </td>
+            <td>₹{{ entry.amount|int }}</td>
+            <td>₹{{ entry.balance_after|int }}</td>
+            <td>
+              <span class="badge {% if entry.status == 'VERIFIED' %}badge-green{% elif entry.status == 'PENDING' %}badge-orange{% else %}badge-brown{% endif %}">{{ entry.status_label }}</span>
+            </td>
+            <td>{{ entry.recorder.name if entry.recorder else 'System' }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="8" class="dcash-empty">No cash ledger entries yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var root = document.querySelector('.dcash-page');
+  if (!root) return;
+
+  function closeMenus() {
+    root.querySelectorAll('[data-dcash-menu-panel]').forEach(function (panel) {
+      panel.hidden = true;
+    });
+    root.querySelectorAll('[data-dcash-menu]').forEach(function (btn) {
+      btn.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function closeAllActions() {
+    root.querySelectorAll('[data-dcash-action]').forEach(function (row) {
+      row.hidden = true;
+      row.querySelectorAll('[data-dcash-form]').forEach(function (form) { form.hidden = true; });
+    });
+  }
+
+  function openAction(agentId, kind) {
+    closeAllActions();
+    var row = root.querySelector('[data-dcash-action="' + agentId + '"]');
+    if (!row) return;
+    var form = row.querySelector('[data-dcash-form="' + kind + '"]');
+    if (!form) return;
+    row.hidden = false;
+    form.hidden = false;
+    var firstInput = form.querySelector('input:not([type=hidden]), select');
+    if (firstInput) firstInput.focus();
+  }
+
+  root.addEventListener('click', function (event) {
+    var menuBtn = event.target.closest('[data-dcash-menu]');
+    if (menuBtn) {
+      event.preventDefault();
+      var id = menuBtn.getAttribute('data-dcash-menu');
+      var panel = root.querySelector('[data-dcash-menu-panel="' + id + '"]');
+      var isOpen = panel && !panel.hidden;
+      closeMenus();
+      if (panel && !isOpen) {
+        panel.hidden = false;
+        menuBtn.setAttribute('aria-expanded', 'true');
+      }
+      return;
+    }
+
+    var openBtn = event.target.closest('[data-dcash-open]');
+    if (openBtn) {
+      event.preventDefault();
+      openAction(openBtn.getAttribute('data-dcash-agent'), openBtn.getAttribute('data-dcash-open'));
+      closeMenus();
+      return;
+    }
+
+    var cancelBtn = event.target.closest('[data-dcash-cancel]');
+    if (cancelBtn) {
+      event.preventDefault();
+      closeAllActions();
+      return;
+    }
+
+    if (!event.target.closest('.dcash-actions')) closeMenus();
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      closeMenus();
+      closeAllActions();
+    }
+  });
+})();
+</script>
 {% endblock %}

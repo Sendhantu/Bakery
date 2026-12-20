@@ -52,6 +52,11 @@ class OrderLineInput:
     quantity: int
     unit_price: Decimal
     recipe_product: object | None = None
+    custom_design_id: int | None = None
+    design_summary: str | None = None
+    cake_messages: list[str] | None = None
+    unavailable_choice: dict | None = None
+    box_group: str | None = None
 
     @property
     def product(self):
@@ -126,6 +131,7 @@ class OrderService:
         b2b_invoice_notes=None,
         coupon_code=None,
         actor_id=None,
+        created_by_staff_id=None,
         payment_reason="order_created",
         transaction_id=None,
         expected_versions=None,
@@ -170,6 +176,7 @@ class OrderService:
             source=source or ("POS" if channel == "counter" else "WEB"),
             channel=channel,
             status=(status or "PLACED").upper(),
+            collection_code=Order.new_collection_code() if (fulfillment_type or "").upper() == "PICKUP" else None,
             subtotal=Decimal(str(subtotal or 0)),
             discount=Decimal(str(discount or 0)),
             loyalty_discount=Decimal(str(loyalty_discount or 0)),
@@ -236,6 +243,7 @@ class OrderService:
             payment_method=(payment_method or "COD").upper(),
             payment_status="PENDING",
             coupon_code=coupon_code,
+            created_by_staff_id=created_by_staff_id,
         )
         db.session.add(order)
         db.session.flush()
@@ -259,6 +267,12 @@ class OrderService:
                     quantity=line.quantity,
                     unit_price=line.unit_price,
                     subtotal=line.unit_price * line.quantity,
+                    custom_design_id=line.custom_design_id,
+                    design_summary=line.design_summary,
+                    cake_messages=line.cake_messages,
+                    unavailable_choice=line.unavailable_choice,
+                    care_instructions=getattr(line.product, "care_instructions", None),
+                    box_group=line.box_group,
                 )
             )
             if line.variant_id:
@@ -455,7 +469,9 @@ class OrderService:
             return GST_ORDER_SOURCE_DIRECT_WEB_PICKUP
         return GST_ORDER_SOURCE_DIRECT_WEB_DELIVERY
 
-    def build_line_from_cart_item(self, cart_item, unit_price=None):
+    def build_line_from_cart_item(
+        self, cart_item, unit_price=None, custom_design_id=None, design_summary=None
+    ):
         variant = cart_item.variant
         product = cart_item.product
         if product is None:
@@ -473,6 +489,10 @@ class OrderService:
             quantity=max(1, int(cart_item.quantity or 1)),
             unit_price=resolved_price,
             recipe_product=product,
+            custom_design_id=custom_design_id,
+            design_summary=design_summary,
+            cake_messages=cart_item.cake_messages,
+            unavailable_choice=cart_item.unavailable_choice,
         )
 
     def build_line_from_variant(self, variant, quantity, unit_price=None):
@@ -505,16 +525,34 @@ class OrderService:
         delay_reason=None,
         delayed_until=None,
     ):
-        order = self.order_repository.get_or_404(order_id)
+        order = self.order_repository.get_or_404(order_id, for_update=True)
+        if order.gift_details or order.bulk_destinations:
+            if new_status == "CANCELLED":
+                raise ValidationError("Use the order cancellation action to release the reserved stock.")
+            if order.payment_status != "PAID" and new_status not in {
+                "AWAITING_PAYMENT", "PAYMENT_FAILED",
+            }:
+                raise ValidationError("Payment must be confirmed before fulfilling this gift.")
+        if order.bulk_destinations and new_status == "DELIVERED" and any(
+            row["status"] != "DELIVERED" for row in order.bulk_destinations
+        ):
+            raise ValidationError("Mark each recipient delivery complete first.")
         # optimistic check if caller provided expected_version
         from utils.optimistic import assert_version
 
         assert_version(order, expected_version, entity_name="Order")
         status = ensure_order_status_transition(order.status, new_status, actor=actor)
         old_status = order.status
+        if status == "PICKED_UP" and order.fulfillment_type != "PICKUP":
+            raise ValidationError("Only pickup orders can be marked collected.")
+        if status in {"PACKING", "PICKED_UP"}:
+            if any(item.unavailable_offer and not item.unavailable_resolution for item in order.items.all()):
+                raise ValidationError("Resolve the unavailable items before handing off this order.")
 
         with db.session.begin_nested():
             order.status = status
+            if status == "PICKED_UP":
+                order.pickup_collected_at = utcnow()
             if status == "DELAYED":
                 if not delay_reason:
                     raise ValidationError("Please provide a delay reason.")
@@ -548,7 +586,7 @@ class OrderService:
                     branch_id=order.branch_id,
                     change_summary=f"Order status changed from {old_status} to {status}",
                 )
-            if status == "DELIVERED":
+            if status in {"DELIVERED", "PICKED_UP"}:
                 self._award_loyalty_points(order)
         db.session.commit()
 

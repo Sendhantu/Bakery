@@ -6,25 +6,37 @@
 <div class="page-wrap">
 <div class="container shop-page">
 
+  {% set sort_options = [('recommended','Recommended'), ('featured','Featured'), ('price_asc','Price: Low to High'), ('price_desc','Price: High to Low'), ('rating','Top Rated'), ('newest','Newest')] %}
+  {% set current_sort_label = (sort_options | selectattr('0', 'equalto', sort) | map(attribute='1') | list | first) or 'Recommended' %}
   <!-- Header & Search -->
-  <div class="flex justify-between items-center mb-4 flex-wrap gap-2">
-    <div>
-      <h1 class="section-title">Our Bakery Shop</h1>
-      <p class="text-muted">{{ pagination.total }} delicious item{{ 's' if pagination.total != 1 else '' }} found</p>
-      {% if pagination.total %}
-      <p class="text-sm text-muted" style="margin-top:0.25rem">
-        Showing {{ ((pagination.page - 1) * pagination.per_page) + 1 }}-{{ [pagination.page * pagination.per_page, pagination.total]|min }} of {{ pagination.total }}
-      </p>
-      {% endif %}
+  <div class="flex items-center justify-between flex-wrap gap-2 shop-header-top">
+    <div class="shop-sort-row">
+      <div class="sort-select" data-sort-select>
+        <button type="button" class="sort-select-trigger" aria-haspopup="listbox" aria-expanded="false">
+          <span data-sort-current>{{ current_sort_label }}</span>
+          <span class="sort-caret" aria-hidden="true">▾</span>
+        </button>
+        <ul class="sort-select-menu" role="listbox" hidden>
+          {% for key, label in sort_options %}
+          <li>
+            <a role="option" href="{{ url_for('customer.products', needed_by=request.args.get('needed_by'), q=q, category=cat_id, eggless=eggless, min_price=min_price, max_price=max_price, occasion=occasion, sort=key) }}"
+               class="{% if sort == key %}is-active{% endif %}"
+               aria-selected="{{ 'true' if sort == key else 'false' }}">{{ label }}</a>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
     </div>
+
     <form method="GET" action="{{ url_for('customer.products') }}" class="search-bar" style="display:flex;gap:0.5rem;align-items:center">
+      <input type="hidden" name="needed_by" value="{{ request.args.get('needed_by','') }}">
       <span class="search-icon">🔍</span>
       <input type="text" class="form-control search-input" name="q" placeholder="Search cakes, cookies, breads..."
              value="{{ q or '' }}" id="search-input" autocomplete="off">
       {% if cat_id %}<input type="hidden" name="category" value="{{ cat_id }}">{% endif %}
       {% if eggless is not none %}<input type="hidden" name="eggless" value="{{ eggless }}">{% endif %}
-      {% if min_price %}<input type="hidden" name="min_price" value="{{ min_price }}">{% endif %}
-      {% if max_price %}<input type="hidden" name="max_price" value="{{ max_price }}">{% endif %}
+      {% if min_price is not none %}<input type="hidden" name="min_price" value="{{ min_price }}">{% endif %}
+      {% if max_price is not none %}<input type="hidden" name="max_price" value="{{ max_price }}">{% endif %}
       {% if occasion %}<input type="hidden" name="occasion" value="{{ occasion }}">{% endif %}
       <input type="hidden" name="sort" value="{{ sort }}">
       <button class="btn btn-primary btn-sm" type="submit">Search</button>
@@ -32,52 +44,23 @@
     </form>
   </div>
 
-  <div class="flex items-center gap-1 flex-wrap mb-3">
-    <span class="text-sm text-muted">Sort:</span>
-    {% for key, label in [('recommended','Recommended'), ('featured','Featured'), ('price_asc','Price: Low to High'), ('price_desc','Price: High to Low'), ('rating','Top Rated'), ('newest','Newest')] %}
-    <a href="{{ url_for('customer.products', q=q, category=cat_id, eggless=eggless, min_price=min_price, max_price=max_price, occasion=occasion, sort=key) }}"
-       class="btn btn-sm {% if sort == key %}btn-primary{% else %}btn-ghost{% endif %}">
-      {{ label }}
-    </a>
-    {% endfor %}
-  </div>
-
-  <div class="flex items-center gap-1 flex-wrap mb-4">
+  <div class="flex items-center gap-1 flex-wrap shop-category-row">
     <span class="text-sm text-muted">Category:</span>
-    <a href="{{ url_for('customer.products', q=q, eggless=eggless, min_price=min_price, max_price=max_price, occasion=occasion, sort=sort) }}"
-       class="btn btn-sm {% if not cat_id %}btn-primary{% else %}btn-ghost{% endif %}">All</a>
+    <a href="{{ url_for('customer.products', needed_by=request.args.get('needed_by'), q=q, eggless=eggless, min_price=min_price, max_price=max_price, occasion=occasion, sort=sort) }}"
+       class="btn btn-sm shop-cat-btn {% if not cat_id %}btn-primary{% else %}btn-ghost{% endif %}">All</a>
+    {% set seen_cats = namespace(names=[]) %}
     {% for cat in categories %}
-    <a href="{{ url_for('customer.products', q=q, category=cat.id, eggless=eggless, min_price=min_price, max_price=max_price, occasion=occasion, sort=sort) }}"
-       class="btn btn-sm {% if cat_id == cat.id %}btn-primary{% else %}btn-ghost{% endif %}">
+    {% if cat.name not in seen_cats.names %}
+    {% set seen_cats.names = seen_cats.names + [cat.name] %}
+    <a href="{{ url_for('customer.products', needed_by=request.args.get('needed_by'), q=q, category=cat.id, eggless=eggless, min_price=min_price, max_price=max_price, occasion=occasion, sort=sort) }}"
+       class="btn btn-sm shop-cat-btn {% if cat_id == cat.id %}btn-primary{% else %}btn-ghost{% endif %}">
       {{ cat.icon }} {{ cat.name }}
     </a>
+    {% endif %}
     {% endfor %}
   </div>
 
-  <div class="card mb-4" id="ai-assistant">
-    <div class="card-body">
-      {% set ai_next = ((request.full_path if request.query_string else request.path) ~ '#ai-assistant') %}
-      {% set ai_login_url = url_for('auth.login', next=ai_next) %}
-      {% set ai_register_url = url_for('auth.register', next=ai_next) %}
-      {% if not current_user.is_authenticated or current_user.role != 'customer' %}
-      {% set ai_auth_title = 'Ask the Bakery AI' %}
-      {% include 'customer/_ai_login_prompt.html' %}
-      {% else %}
-      <div class="flex justify-between items-center gap-2 flex-wrap">
-        <div>
-          <h2 style="font-size:1.15rem;margin-bottom:0.25rem">Ask the Bakery AI</h2>
-          <p class="text-sm text-muted" style="margin:0">Search naturally by occasion, budget, flavour, eggless preference, or add-ons.</p>
-        </div>
-        <span class="badge badge-brown">Ollama local when enabled</span>
-      </div>
-      <div style="display:flex;gap:0.75rem;flex-wrap:wrap;margin-top:1rem">
-        <input id="shop-ai-query" class="form-control" type="text" value="{{ q or '' }}" placeholder="E.g. birthday cake under ₹800 with candles" style="flex:1;min-width:240px">
-        <button id="shop-ai-submit" type="button" class="btn btn-secondary">AI Search</button>
-      </div>
-      <div id="shop-ai-response" class="mt-3"></div>
-      {% endif %}
-    </div>
-  </div>
+
 
   <div class="layout-sidebar">
 
@@ -88,12 +71,8 @@
       </div>
       <form method="GET" action="{{ url_for('customer.products') }}" style="padding:1.25rem">
 
-        <!-- Search -->
-        <div class="form-group">
-          <label class="form-label">Search</label>
-          <input class="form-control" name="q" value="{{ q or '' }}" placeholder="Search products…">
-        </div>
-
+        <label class="form-label" for="needed-by">Needed by</label>
+        <input class="form-control mb-2" type="date" name="needed_by" id="needed-by" value="{{ request.args.get('needed_by', '') }}">
         <!-- Category -->
         <div class="form-group">
           <label class="form-label">Category</label>
@@ -143,25 +122,31 @@
           </select>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">Sort</label>
-          <select class="form-control" name="sort">
-            <option value="recommended" {% if sort == 'recommended' %}selected{% endif %}>Recommended for You</option>
-            <option value="featured" {% if sort == 'featured' %}selected{% endif %}>Featured</option>
-            <option value="price_asc" {% if sort == 'price_asc' %}selected{% endif %}>Price: Low to High</option>
-            <option value="price_desc" {% if sort == 'price_desc' %}selected{% endif %}>Price: High to Low</option>
-            <option value="rating" {% if sort == 'rating' %}selected{% endif %}>Top Rated</option>
-            <option value="newest" {% if sort == 'newest' %}selected{% endif %}>Newest</option>
-          </select>
-        </div>
+        <input type="hidden" name="q" value="{{ q or '' }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
 
-        <button type="submit" class="btn btn-primary btn-block">Apply Filters</button>
-        <a href="{{ url_for('customer.products') }}" class="btn btn-ghost btn-block mt-1">Clear</a>
+      <button type="submit" class="btn btn-primary btn-block">Apply Filters</button>
+        <a href="{{ url_for('customer.products') }}" class="btn btn-ghost btn-block mt-1">Clear all</a>
       </form>
     </div>
 
     <!-- PRODUCTS -->
     <div>
+      <div class="shop-results-toolbar" aria-live="polite">
+        <div class="shop-active-filters" aria-label="Active filters">
+          {% if request.args.get('needed_by') %}<span class="shop-filter-chip">Needed by {{ request.args.needed_by }}</span>{% endif %}
+          {% if q %}<span class="shop-filter-chip">Search: “{{ q }}”</span>{% endif %}
+          {% if cat_id %}{% for category in categories %}{% if category.id == cat_id %}<span class="shop-filter-chip">{{ category.name }}</span>{% endif %}{% endfor %}{% endif %}
+          {% if eggless == 1 %}<span class="shop-filter-chip">Eggless</span>{% elif eggless == 0 %}<span class="shop-filter-chip">Contains egg</span>{% endif %}
+          {% if min_price is not none %}<span class="shop-filter-chip">From ₹{{ min_price|int }}</span>{% endif %}
+          {% if max_price is not none %}<span class="shop-filter-chip">Up to ₹{{ max_price|int }}</span>{% endif %}
+          {% if occasion %}<span class="shop-filter-chip">{{ occasion|title }}</span>{% endif %}
+          {% if request.args.get('needed_by') or q or cat_id or eggless is not none or min_price is not none or max_price is not none or occasion %}
+          <a class="shop-clear-filters" href="{{ url_for('customer.products') }}">Clear all</a>
+          {% endif %}
+        </div>
+        <div class="shop-delivery-hint" data-shop-delivery-hint hidden></div>
+      </div>
       {% if products %}
       <div class="product-grid" id="products-grid">
         {% for product in products %}
@@ -191,7 +176,7 @@
           <div class="product-card-body">
             <div class="product-card-meta-row">
               <span class="badge badge-brown" style="font-size:0.7rem">{{ product.category.name if product.category else '—' }}</span>
-              <span class="product-card-meta-text">Fresh bake</span>
+              <span class="product-card-meta-text">{% if product.is_eggless %}Eggless{% else %}Fresh bake{% endif %}</span>
               {% if current_user.is_authenticated %}
               <a href="{{ url_for('customer.toggle_wishlist', product_id=product.id) }}"
                  style="color:var(--text-muted);font-size:1.1rem" title="Add to Wishlist">❤</a>
@@ -207,20 +192,15 @@
               <span class="text-sm text-muted">({{ product.reviews.count() }})</span>
             </div>
             <p class="product-card-text">
-              {{ product.description[:88] }}{% if product.description|length > 88 %}…{% endif %}
+              {{ (product.description or '')[:88] }}{% if (product.description or '')|length > 88 %}…{% endif %}
             </p>
             {% if product.preorder_required %}
             <p class="text-sm text-muted" style="margin-bottom:0.8rem">Requires {{ product.minimum_notice_hours }} hours notice.</p>
             {% endif %}
             <div class="product-card-footer">
-              <span class="product-price">₹{{ product.current_price|int }}</span>
+              <span class="product-price">From ₹{{ product.current_price|int }}</span>
               {% if product.stock_status != 'out_of_stock' %}
-              <form method="POST" action="{{ url_for('customer.add_to_cart') }}">
-                <input type="hidden" name="product_id" value="{{ product.id }}">
-                <input type="hidden" name="variant_id" value="{{ product.variants.first().id if product.variants.first() else '' }}">
-                <input type="hidden" name="quantity" value="1">
-                <button class="btn btn-primary btn-sm" title="Add to Cart">🛒</button>
-              </form>
+              <a class="btn btn-primary btn-sm" href="{{ url_for('customer.product_detail', product_id=product.id) }}" aria-label="Choose size and options for {{ product.name }}">Choose options</a>
               {% else %}
               <span class="badge badge-red">Sold Out</span>
               {% endif %}
@@ -296,6 +276,55 @@
 
   const shopAISubmit = document.getElementById('shop-ai-submit');
   if (shopAISubmit) shopAISubmit.addEventListener('click', runShopAISearch);
+
+  const deliveryHint = document.querySelector('[data-shop-delivery-hint]');
+  if (deliveryHint) {
+    try {
+      const pin = localStorage.getItem('sweetcrumbs-pincode');
+      const check = JSON.parse(localStorage.getItem('sweetcrumbs-delivery-check') || 'null');
+      if (pin && /^[0-9]{6}$/.test(pin)) {
+        deliveryHint.hidden = false;
+        if (check && check.pincode === pin && Date.now() - Number(check.checkedAt || 0) < 86400000) {
+          deliveryHint.textContent = check.serviceable
+            ? `Delivery available to ${pin}. ${check.message || ''} Confirm a slot at checkout.`
+            : `Delivery is not available to ${pin}. Store pickup may be available.`;
+          deliveryHint.dataset.state = check.serviceable ? 'available' : 'unavailable';
+        } else {
+          deliveryHint.textContent = `Delivery availability for ${pin} will be confirmed at checkout.`;
+          deliveryHint.dataset.state = 'pending';
+        }
+      }
+    } catch (_) { /* Keep browsing usable when local storage is unavailable. */ }
+  }
+
+  document.querySelectorAll('[data-sort-select]').forEach((wrapper) => {
+    const trigger = wrapper.querySelector('.sort-select-trigger');
+    const menu = wrapper.querySelector('.sort-select-menu');
+    if (!trigger || !menu) return;
+
+    const close = () => {
+      menu.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+    };
+
+    trigger.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const isOpen = !menu.hidden;
+      if (isOpen) {
+        close();
+      } else {
+        menu.hidden = false;
+        trigger.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    document.addEventListener('click', (event) => {
+      if (!wrapper.contains(event.target)) close();
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') close();
+    });
+  });
 </script>
-{% include 'customer/_ai_shop_widget.html' %}
 {% endblock %}

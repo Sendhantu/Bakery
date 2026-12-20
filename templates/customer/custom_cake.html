@@ -1,0 +1,225 @@
+{% extends 'base.html' %}
+{% block title %}Custom Cake Designer — {{ bakery_name }}{% endblock %}
+{% block meta_description %}Design your own custom cake — choose size, flavour, frosting, design, eggless option, and a message. Freshly baked to order at {{ bakery_name }}.{% endblock %}
+
+{% block content %}
+<div class="page-wrap">
+  <div class="container">
+    <div class="mb-4">
+      <h1 class="section-title mb-1">Custom Cake Designer</h1>
+      <p class="text-muted">Build your cake step by step. Prices are calculated on our server when you add it to the bag.</p>
+    </div>
+
+    <div class="flex gap-2 flex-wrap mb-2"><a class="btn btn-outline" href="{{ url_for('customer.custom_cake_inquiry') }}">Request a quoted design</a><a class="btn btn-ghost" href="{{ url_for('customer.my_order_quotes') }}">My quotes</a></div>
+    <div class="page-grid">
+      <section class="card">
+        <div class="card-header">Design your cake</div>
+        <div class="card-body">
+          <form method="POST" action="{{ url_for('customer.add_custom_cake') }}" id="cake-designer-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% if draft %}<input type="hidden" name="draft_id" value="{{ draft.id }}">{% endif %}
+            {% if draft_error %}<p class="badge badge-orange mb-2">{{ draft_error }}</p>{% endif %}
+            {% if draft_quote %}<p class="mb-2">Saved design’s current price · <strong>{{ format_inr(draft_quote.unit_price) }}</strong></p>{% endif %}
+            {% if draft and not draft_error %}<p class="badge badge-green mb-2">Available for the requested date</p>{% endif %}
+
+            <div class="form-group">
+              <label class="form-label">Cake size <span aria-hidden="true">*</span></label>
+              {% for size in options.sizes %}
+              <label class="cake-option">
+                <input type="radio" name="size" value="{{ size.key }}" data-price="{{ size.price }}" {% if draft and draft.size_key == size.key %}checked{% endif %} required>
+                <span>{{ size.label }}</span>
+                <span class="cake-option-price">₹{{ size.price|int }}</span>
+              </label>
+              {% endfor %}
+              <p class="text-sm text-muted mt-1">You must choose a size before the cake can be added to the bag.</p>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cake-flavour">Flavour</label>
+              <select class="form-control" id="cake-flavour" name="flavour">
+                {% for flavour in options.flavours %}
+                <option value="{{ flavour.key }}" data-price="{{ flavour.price }}" {% if draft and draft.flavour_key == flavour.key %}selected{% endif %}>{{ flavour.label }}{% if flavour.price %} (+₹{{ flavour.price|int }}){% endif %}</option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cake-frosting">Frosting</label>
+              <select class="form-control" id="cake-frosting" name="frosting">
+                {% for frosting in options.frostings %}
+                <option value="{{ frosting.key }}" data-price="{{ frosting.price }}" {% if draft and draft.frosting_key == frosting.key %}selected{% endif %}>{{ frosting.label }}{% if frosting.price %} (+₹{{ frosting.price|int }}){% endif %}</option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cake-design">Design</label>
+              <select class="form-control" id="cake-design" name="design">
+                {% for design in options.designs %}
+                <option value="{{ design.key }}" data-price="{{ design.price }}" {% if draft and draft.design_key == design.key %}selected{% endif %}>{{ design.label }}{% if design.price %} (+₹{{ design.price|int }}){% endif %}</option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="cake-option" style="justify-content:flex-start;gap:0.6rem">
+                <input type="checkbox" name="eggless" value="1" data-price="{{ options.eggless_surcharge }}" {% if draft and draft.eggless %}checked{% endif %}>
+                <span>Make it eggless</span>
+                <span class="cake-option-price">+₹{{ options.eggless_surcharge|int }}</span>
+              </label>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cake-message">Cake message (optional)</label>
+              <input class="form-control" id="cake-message" name="message" maxlength="{{ message_max_length }}" value="{{ draft.message or '' if draft else '' }}" placeholder="Happy Birthday, Aria!">
+              <p class="text-sm text-muted mt-1">Up to {{ message_max_length }} characters.</p>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cake-date">Required date <span aria-hidden="true">*</span></label>
+              <input class="form-control" id="cake-date" name="required_date" type="date" value="{{ draft.required_date.isoformat() if draft and draft.required_date else '' }}" required
+                     min="{{ earliest_date.isoformat() }}" max="{{ max_date.isoformat() }}">
+            </div>
+
+            {% if not current_user.is_authenticated %}
+            <p class="text-sm text-muted">You'll need to sign in to add your cake to the bag.</p>
+            {% endif %}
+
+            <button class="btn btn-primary btn-lg btn-block" type="submit">Add Custom Cake to Bag</button>
+            {% if current_user.is_authenticated %}
+            <button class="btn btn-outline btn-block mt-2" type="submit" formaction="{{ url_for('customer.save_cake_draft') }}">Save design</button>
+            {% endif %}
+          </form>
+          {% if draft %}
+            {% if draft.share_token %}
+            <label class="form-group mt-2">
+              <span class="form-label">Read-only share link</span>
+              <input class="form-control" readonly value="{{ url_for('customer.shared_cake_draft', token=draft.share_token, _external=true) }}">
+            </label>
+            {% else %}
+            <form method="post" class="mt-2" action="{{ url_for('customer.share_cake_draft', draft_id=draft.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-outline" type="submit">Create share link</button>
+            </form>
+            {% endif %}
+          {% endif %}
+        </div>
+      </section>
+
+      <aside class="card" style="align-self:start">
+        <div class="card-header">Your cake</div>
+        <div class="card-body">
+          <div class="cake-references">
+            {% for group, label in [('frosting', 'Frosting'), ('design', 'Design')] %}
+            <figure>
+              <div class="cake-reference" id="preview-{{ group }}" role="img" aria-label="{{ label }} reference">
+                {% if group == 'design' %}<span id="preview-message"></span>{% endif %}
+              </div>
+              <figcaption id="caption-{{ group }}">{{ label }}</figcaption>
+            </figure>
+            {% endfor %}
+          </div>
+          <p class="text-sm text-muted mb-3">Approximate preview. Your baker will adapt the finish and lettering to your cake.</p>
+          <div class="flex justify-between mb-2"><span class="text-muted">Size</span><span id="cake-summary-size" class="fw-600">—</span></div>
+          <div class="flex justify-between mb-2"><span class="text-muted">Options</span><span id="cake-summary-options" class="fw-600">—</span></div>
+          <div class="divider"></div>
+          <div class="flex justify-between"><span style="font-weight:600">Estimate</span><span style="font-family:var(--font-display);font-size:1.3rem;font-weight:700;color:var(--caramel)" id="cake-summary-total">₹0</span></div>
+        </div>
+      </aside>
+    </div>
+    {% if saved_designs %}
+    <section class="saved-designs-section" aria-labelledby="saved-designs-heading">
+      <div class="flex justify-between items-center gap-2 flex-wrap mb-2">
+        <h2 class="section-title" id="saved-designs-heading">Saved designs</h2>
+        {% if draft %}<a class="btn btn-outline btn-sm" href="{{ url_for('customer.custom_cake') }}">Start another design</a>{% endif %}
+      </div>
+      {% set design_positions = {'classic': '0%', 'floral': '33.333%', 'themed': '66.667%', 'photo': '100%'} %}
+      <div class="saved-designs-grid">
+        {% for entry in saved_designs %}
+        {% set saved = entry.draft %}
+        <article class="card saved-design-card">
+          {% if saved.design_key in design_positions %}
+          <div class="cake-reference saved-design-preview" role="img" aria-label="{{ saved.design_key|title }} cake reference"
+               style="background-position:{{ design_positions[saved.design_key] }} 100%"></div>
+          {% endif %}
+          <div class="card-body">
+            <h3>{{ (entry.quote.summary_text if entry.quote else saved.summary()).split(' — “', 1)[0] }}</h3>
+            {% if saved.message %}<p class="text-sm">“{{ saved.message }}”</p>{% endif %}
+            <dl class="checkout-breakdown-list mt-2">
+              {% if saved.required_date %}<div><dt>Requested date</dt><dd>{{ saved.required_date.strftime('%d %b %Y') }}</dd></div>{% endif %}
+              {% if entry.quote %}<div><dt>Current price</dt><dd>₹{{ '%.2f'|format(entry.quote.unit_price) }}</dd></div>{% endif %}
+            </dl>
+            <p class="text-sm saved-design-availability {{ 'is-unavailable' if entry.error }}">{{ entry.error or 'Available for the requested date' }}</p>
+            <div class="saved-design-actions">
+              <a href="{{ url_for('customer.custom_cake', draft=saved.id) }}" class="btn btn-outline btn-sm">Open draft</a>
+              <form method="post" action="{{ url_for('customer.share_cake_draft', draft_id=saved.id) }}" data-copy-design>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-primary btn-sm" type="submit" {% if saved.share_token %}data-share-url="{{ url_for('customer.shared_cake_draft', token=saved.share_token, _external=true) }}"{% endif %}>Copy share link</button>
+              </form>
+            </div>
+            <p class="text-sm" role="status" data-share-status></p>
+            <input class="form-control" data-share-fallback readonly hidden aria-label="Read-only share link">
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var form = document.getElementById('cake-designer-form');
+    if (!form) return;
+    var sizeEl = document.getElementById('cake-summary-size');
+    var optEl = document.getElementById('cake-summary-options');
+    var totalEl = document.getElementById('cake-summary-total');
+
+    function selectedPrice(name) {
+      var el = form.querySelector('[name="' + name + '"]');
+      if (!el) return 0;
+      return parseFloat(el.selectedOptions && el.selectedOptions[0] ? el.selectedOptions[0].dataset.price : el.dataset.price) || 0;
+    }
+
+    const references = {
+      frosting: ['buttercream', 'ganache', 'creamcheese', 'fondant'],
+      design: ['classic', 'floral', 'themed', 'photo'],
+    };
+    function update() {
+      for (const [group, keys] of Object.entries(references)) {
+        const option = form.elements[group].selectedOptions[0];
+        const frame = document.getElementById('preview-' + group);
+        const column = keys.indexOf(option.value);
+        frame.hidden = column < 0;
+        frame.style.backgroundPosition = (column * 100 / 3) + '% ' + (group === 'design' ? '100%' : '0%');
+        frame.setAttribute('aria-label', option.textContent + ' reference photo');
+        document.getElementById('caption-' + group).textContent = option.textContent.split(' (+')[0];
+      }
+      document.getElementById('preview-message').textContent = form.elements.message.value.trim();
+      var sizeRadio = form.querySelector('[name="size"]:checked');
+      var size = sizeRadio ? parseFloat(sizeRadio.dataset.price) || 0 : 0;
+      if (sizeEl) sizeEl.textContent = size ? '₹' + size.toFixed(0) : '—';
+
+      var extras = selectedPrice('flavour') + selectedPrice('frosting') + selectedPrice('design');
+      var eggless = form.querySelector('[name="eggless"]');
+      if (eggless && eggless.checked) extras += parseFloat(eggless.dataset.price) || 0;
+
+      var names = [];
+      ['flavour', 'frosting', 'design'].forEach(function (n) {
+        var el = form.querySelector('[name="' + n + '"]');
+        if (el && el.selectedOptions && el.selectedOptions[0]) names.push(el.selectedOptions[0].textContent);
+      });
+      if (eggless && eggless.checked) names.push('Eggless');
+      if (optEl) optEl.textContent = names.length ? names.join(', ') : '—';
+      if (totalEl) totalEl.textContent = '₹' + (size + extras).toFixed(0);
+    }
+
+    form.addEventListener('input', update);
+    form.addEventListener('change', update);
+    update();
+  })();
+</script>
+{% endblock %}

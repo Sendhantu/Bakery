@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 
 def utcnow():
@@ -8,3 +9,10 @@ def utcnow():
 
 def utcdate():
     return utcnow().date()
+
+
+def bakery_local_datetime(value=None):
+    moment = value or utcnow()
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(ZoneInfo("Asia/Kolkata"))

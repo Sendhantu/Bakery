@@ -6,8 +6,10 @@ class OrderRepository:
     def get(self, order_id):
         return db.session.get(Order, order_id)
 
-    def get_or_404(self, order_id):
-        order = db.session.get(Order, order_id)
+    def get_or_404(self, order_id, *, for_update=False):
+        order = db.session.get(
+            Order, order_id, with_for_update=for_update, populate_existing=for_update,
+        )
         if order is None:
             from flask import abort
 

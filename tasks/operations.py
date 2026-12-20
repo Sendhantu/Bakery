@@ -3,7 +3,7 @@ from datetime import datetime
 from flask import current_app
 
 from models import BackupVerification, QueueMetric, cache, celery, db
-from clock import utcnow
+from clock import bakery_local_datetime, utcnow
 
 
 @celery.task
@@ -148,3 +148,45 @@ def send_abandoned_cart_reminders():
         )
         sent += 1
     return sent
+
+
+@celery.task
+def notify_restocked_sizes():
+    from models import Notification, Product, ProductVariant
+    from models.product import RestockRequest
+
+    rows = (db.session.query(RestockRequest, ProductVariant, Product)
+            .join(ProductVariant, RestockRequest.variant_id == ProductVariant.id)
+            .join(Product, ProductVariant.product_id == Product.id)
+            .filter(ProductVariant.stock > 0, Product.is_active.is_(True))
+            .limit(200).with_for_update().all())
+    for subscription, variant, product in rows:
+        db.session.add(Notification(user_id=subscription.user_id, title="Back in stock",
+            message=f"{product.name} · {variant.name} is available again.",
+            type="stock", link=f"/product/{product.id}"))
+        db.session.delete(subscription)
+    db.session.commit()
+    return len(rows)
+
+
+@celery.task
+def apply_catalogue_schedule():
+    from sqlalchemy import or_
+    from models import Product
+
+    today = bakery_local_datetime().date()
+    products = Product.query.filter(or_(Product.publish_on.isnot(None), Product.retire_on.isnot(None))).all()
+    changed = 0
+    for product in products:
+        if product.retire_on and product.retire_on <= today:
+            product.is_active = False
+            product.publish_on = product.retire_on = None
+            changed += 1
+        elif product.publish_on and product.publish_on <= today:
+            product.is_active = True
+            product.publish_on = None
+            changed += 1
+    db.session.commit()
+    if changed:
+        cache.clear()
+    return changed

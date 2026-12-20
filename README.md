@@ -3,6 +3,7 @@
 A complete, production-grade bakery management and e-commerce platform built with Flask, featuring hybrid cloud deployment, offline-first operations, mobile delivery support, and enterprise-grade operational tooling.
 
 For an internal developer-focused map of the codebase, data flows, services, models, realtime events, permissions, tests, and known limitations, see [ARCHITECTURE.md](ARCHITECTURE.md).
+For the TiDB-primary and local-MySQL replica setup, see [the replication guide](docs/tidb-local-mysql-replica.md).
 
 ## 🏗️ Architecture Overview
 
@@ -1037,7 +1038,9 @@ SQLite is ONLY permitted for:
 - Local temporary cache
 - Offline operation buffering
 
-Production order/customer/product data MUST remain centralized in TiDB.
+Application order/customer/product data MUST remain centralized in MySQL (or a
+MySQL-compatible service such as TiDB). SQLite is available only for isolated tests
+and local offline buffering.
 
 ## 📲 Mobile Delivery Portal
 
@@ -1321,7 +1324,7 @@ socket.on('delivery_updated', () => {
 
 ## Security
 
-- Production rejects SQLite URIs and weak `SECRET_KEY` values
+- The application requires a MySQL URI and production rejects weak `SECRET_KEY` values
 - Secure session cookies, ProxyFix, CSP, HTTPS redirect
 - Payment state machine with transition audit log
 - Fraud alerts on coupon abuse and rapid repeat orders

@@ -65,6 +65,7 @@ PORTAL_PORTS = {
     "delivery": 5002,
     "audit": 5003,
     "branch": 5004,
+    "staff": 5005,
 }
 
 LOCAL_PORTAL_URLS = {
@@ -97,6 +98,11 @@ DEMO_PORTAL_CREDENTIALS = {
         "password": "Branch123",
         "label": "Branch Manager Demo",
     },
+    "staff": {
+        "email": "walkin.staff@bakery.com",
+        "password": "Walkin123",
+        "label": "Walk-in Staff Demo",
+    },
 }
 
 ORDER_SCREEN_CREDENTIALS = {
@@ -125,6 +131,8 @@ def handle_socket_connect():
         branch_id = getattr(current_user, "branch_id", None)
         if branch_id:
             join_room(f"branch_{branch_id}")
+    if portal == "staff" and current_user.is_authenticated:
+        join_room(f"staff_{current_user.id}")
     join_room("global")
 
 
@@ -281,7 +289,7 @@ def get_available_development_credentials():
         credentials.values(),
         key=lambda item: (
             (
-                ["customer", "admin", "delivery", "audit", "branch"].index(item["role"])
+                ["customer", "admin", "delivery", "audit", "branch", "staff"].index(item["role"])
                 if item["role"] in set(PORTAL_PORTS)
                 else 99
             ),
@@ -388,6 +396,7 @@ def build_socketio_origins(app):
             app.config.get("DELIVERY_PORTAL_URL"),
             app.config.get("AUDIT_PORTAL_URL"),
             app.config.get("BRANCH_PORTAL_URL"),
+            app.config.get("STAFF_PORTAL_URL"),
         ]
         filtered = [origin for origin in origins if origin]
         return filtered
@@ -506,6 +515,10 @@ def register_blueprints(app):
     from routes.delivery import delivery_bp
     from routes.audit import audit_bp
     from routes.branch import branch_bp
+    try:
+        from routes.staff import staff_bp
+    except Exception:  # pragma: no cover
+        staff_bp = None
     from routes.api import api_bp
 
     oauth.init_app(app)
@@ -516,6 +529,8 @@ def register_blueprints(app):
     app.register_blueprint(delivery_bp, url_prefix="/delivery")
     app.register_blueprint(audit_bp, url_prefix="/audit")
     app.register_blueprint(branch_bp, url_prefix="/branch")
+    if staff_bp:
+        app.register_blueprint(staff_bp, url_prefix="/staff")
     app.register_blueprint(api_bp, url_prefix="/api")
     app.register_blueprint(api_v1_bp, url_prefix="/api/v1")
     if app.config.get("FEATURE_FLAGS", {}).get("api.v2.enabled", False):

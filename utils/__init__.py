@@ -22,10 +22,13 @@ from .permissions import (
     ADMIN_PORTAL_ROLES,
     ORDER_SCREEN_ROLES,
     ROLE_HIERARCHY,
+    WALKIN_STAFF_ROLE,
     has_role,
     is_order_screen_user,
+    is_walkin_staff,
     role_meets_minimum,
     roles_required,
+    staff_required,
 )
 from .security import (
     admin_2fa_provision,

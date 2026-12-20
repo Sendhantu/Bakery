@@ -38,10 +38,14 @@
 <div class="flash-container">
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% for category, message in messages %}
-      <div class="flash-msg flash-{{ category }}">
-        <span>{% if category == 'success' %}✅{% elif category == 'danger' %}❌{% elif category == 'warning' %}⚠️{% else %}ℹ️{% endif %}</span>
-        <span>{{ message }}</span>
-      </div>
+      {% if message is string and message.startswith('Welcome back') %}
+        {# Skip the login welcome notification on the delivery portal #}
+      {% else %}
+        <div class="flash-msg flash-{{ category }}">
+          <span>{% if category == 'success' %}✅{% elif category == 'danger' %}❌{% elif category == 'warning' %}⚠️{% else %}ℹ️{% endif %}</span>
+          <span>{{ message }}</span>
+        </div>
+      {% endif %}
     {% endfor %}
   {% endwith %}
 </div>

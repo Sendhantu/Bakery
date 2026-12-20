@@ -15,8 +15,10 @@ from clock import utcnow
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from utils import (
     ADMIN_PORTAL_ROLES,
+    WALKIN_STAFF_ROLE,
     get_login_lockout_window as resolve_login_lockout_window,
     has_role,
+    is_walkin_staff,
     save_address_for_customer,
     get_saved_addresses_for_user,
     is_order_screen_user,
@@ -42,7 +44,8 @@ def current_portal_role():
 
 
 def portal_url_for_role(role, path=""):
-    role = role if role in {"customer", "admin", "delivery", "audit", "branch"} else "customer"
+    allowed = {"customer", "admin", "delivery", "audit", "branch", "staff"}
+    role = role if role in allowed else "customer"
     base_url = current_app.config.get(f"{role.upper()}_PORTAL_URL", "").rstrip("/")
     if not path:
         return base_url
@@ -56,6 +59,8 @@ def role_portal(user):
         return "audit"
     if has_role(user, "branch_manager", "branch_staff"):
         return "branch"
+    if is_walkin_staff(user):
+        return "staff"
     if has_role(user, *ADMIN_PORTAL_ROLES):
         return "admin"
     if has_role(user, "delivery"):
@@ -64,13 +69,15 @@ def role_portal(user):
 
 
 def portal_dashboard_url(role, user=None):
-    role = role if role in {"customer", "admin", "delivery", "audit", "branch"} else "customer"
+    allowed = {"customer", "admin", "delivery", "audit", "branch", "staff"}
+    role = role if role in allowed else "customer"
     endpoint = {
         "customer": "customer.home",
         "admin": "admin.dashboard",
         "delivery": "delivery.dashboard",
         "audit": "audit.dashboard",
         "branch": "branch.dashboard",
+        "staff": "staff.pos",
     }[role]
     if role == "admin" and is_order_screen_user(user):
         endpoint = "admin.pos"
@@ -81,7 +88,8 @@ def portal_dashboard_url(role, user=None):
 
 
 def portal_login_url(role):
-    role = role if role in {"customer", "admin", "delivery", "audit", "branch"} else "customer"
+    allowed = {"customer", "admin", "delivery", "audit", "branch", "staff"}
+    role = role if role in allowed else "customer"
     path = url_for("auth.login")
     if current_portal_role() == role:
         return path

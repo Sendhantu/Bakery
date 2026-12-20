@@ -1,4 +1,5 @@
 from datetime import datetime
+from sqlalchemy.dialects.mysql import MEDIUMBLOB
 
 from clock import utcnow
 from .base import db
@@ -600,6 +601,8 @@ class CorporateInquiry(db.Model):
     custom_branding = db.Column(db.Boolean, default=False, nullable=False)
     dietary_requirements = db.Column(db.Text)
     notes = db.Column(db.Text)
+    reference_photo = db.Column(db.LargeBinary().with_variant(MEDIUMBLOB(), "mysql"))
+    is_custom_cake = db.Column(db.Boolean)
     attachment_filename = db.Column(db.String(255))
     attachment_path = db.Column(db.String(500))
     follow_up_date = db.Column(db.Date)

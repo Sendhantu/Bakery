@@ -1,0 +1,63 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Refunds &amp; Returns — Admin{% endblock %}
+{% block content %}
+<section class="admin-workspace">
+  <div class="admin-page-heading">
+    <div>
+      <p class="admin-breadcrumb">Sales &amp; Orders <span>/</span> Refunds &amp; Returns</p>
+      <h1>Refunds &amp; Returns</h1>
+      <p>Refund records created by existing order workflows.</p>
+    </div>
+  </div>
+
+  <section class="admin-kpi-grid" aria-label="Refund summary">
+    {% for label, value in [('Total Refunds', summary.total), ('Recorded Amount', '₹%.2f'|format(summary.amount or 0)), ('Pending', summary.pending), ('Completed', summary.completed), ('Failed', summary.failed)] %}
+    <article class="admin-kpi"><span>{{ label }}</span><strong>{{ value }}</strong></article>
+    {% endfor %}
+  </section>
+
+  <section class="admin-panel">
+    <form class="admin-filter-bar" method="get" action="{{ url_for('admin.refunds') }}">
+      <label class="admin-search-field">
+        <span class="material-symbols-outlined" aria-hidden="true">search</span>
+        <input type="search" name="q" value="{{ search }}" placeholder="Search refund, order, customer">
+      </label>
+      <label class="admin-filter-select">
+        <span class="sr-only">Refund status</span>
+        <select name="status">
+          <option value="">All statuses</option>
+          {% for value in ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED'] %}
+          <option value="{{ value }}" {{ 'selected' if status_filter == value }}>{{ value|title }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="btn btn-primary" type="submit">Apply</button>
+      {% if search or status_filter %}<a class="btn btn-ghost" href="{{ url_for('admin.refunds') }}">Clear</a>{% endif %}
+    </form>
+    <div class="admin-panel-heading"><h2>Refund ledger</h2><span>{{ refunds|length }} shown</span></div>
+    <div class="table-wrap admin-ledger-table">
+      <table>
+        <thead><tr><th>Refund ID</th><th>Order #</th><th>Customer</th><th>Amount</th><th>Reason</th><th>Payment Method</th><th>Status</th><th>Reference</th><th>Date</th><th>Actions</th></tr></thead>
+        <tbody>
+          {% for refund in refunds %}
+          <tr>
+            <td><a href="{{ url_for('admin.refund_detail', refund_id=refund.id) }}">#{{ refund.id }}</a></td>
+            <td><a href="{{ url_for('admin.order_detail', order_id=refund.order.id) }}">{{ refund.order.order_number }}</a></td>
+            <td>{{ refund.order.customer.name if refund.order.customer else 'Guest' }}</td>
+            <td class="numeric">₹{{ '%.2f'|format(refund.amount or 0) }}</td>
+            <td>{{ refund.reason or '—' }}</td>
+            <td>{{ refund.order.payment.method if refund.order.payment and refund.order.payment.method else refund.order.payment_method or '—' }}</td>
+            <td><span class="admin-status-badge" data-status="{{ refund.status|lower }}">{{ (refund.status or 'UNKNOWN')|replace('_', ' ')|title }}</span></td>
+            <td><code class="ledger-transaction-id">{{ refund.order.payment.transaction_id if refund.order.payment and refund.order.payment.transaction_id else '—' }}</code></td>
+            <td>{{ refund.timestamp.strftime('%d %b %Y, %I:%M %p') if refund.timestamp else '—' }}</td>
+            <td class="admin-row-actions"><a class="btn btn-ghost btn-sm" href="{{ url_for('admin.refund_detail', refund_id=refund.id) }}">Details</a><a class="btn btn-ghost btn-sm" href="{{ url_for('admin.order_detail', order_id=refund.order.id) }}">Order 360°</a></td>
+          </tr>
+          {% else %}
+          <tr><td colspan="10" class="admin-empty-state">No refund records match these filters.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</section>
+{% endblock %}

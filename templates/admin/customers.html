@@ -31,7 +31,15 @@
           </td>
           <td class="text-sm text-muted">{{ u.created_at.strftime('%d %b %Y') }}</td>
           <td><span class="badge badge-brown">{{ u.order_count }}</span></td>
-          <td><a href="{{ url_for('admin.customer_detail', user_id=u.id) }}" class="btn btn-ghost btn-sm">View →</a></td>
+          <td>
+            <details class="admin-customer-actions">
+              <summary class="btn btn-ghost btn-sm" aria-label="Actions for {{ u.name }}" title="Customer actions"><span class="material-symbols-outlined" aria-hidden="true">more_vert</span></summary>
+              <div class="admin-product-action-menu">
+                <a href="{{ url_for('admin.customer_detail', user_id=u.id) }}">Open profile</a>
+                <a href="{{ url_for('admin.chat_thread', customer_id=u.id) }}">Open support chat</a>
+              </div>
+            </details>
+          </td>
         </tr>
         {% else %}
         <tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--text-muted)">No customers found for this search.</td></tr>

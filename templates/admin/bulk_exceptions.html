@@ -1,0 +1,18 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Dispatch exceptions{% endblock %}
+{% block content %}
+<h1 class="section-title mb-2">Dispatch exceptions · #{{ order.order_number }}</h1>
+{% for recipient in order.bulk_destinations %}
+{% if recipient.status == 'DELIVERY_ATTEMPTED' %}
+<form class="card card-body mt-2" method="post" action="{{ url_for('admin.update_bulk_destination', order_id=order.id, index=loop.index0) }}">
+  <h2>{{ recipient.name }}</h2>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% for key, label in [('address_line1','Address line 1'), ('address_line2','Address line 2'), ('city','City'), ('pincode','PIN code')] %}
+  <label class="form-group">{{ label }}<input name="{{ key }}" class="form-control" value="{{ recipient[key] }}" {% if key != 'address_line2' %}required{% endif %}></label>
+  {% endfor %}
+  <button class="btn btn-primary" name="status" value="OUT_FOR_DELIVERY">Retry this parcel</button>
+</form>
+{% endif %}
+{% endfor %}
+<a class="btn btn-outline mt-2" href="{{ url_for('admin.order_detail', order_id=order.id) }}">Back to order</a>
+{% endblock %}

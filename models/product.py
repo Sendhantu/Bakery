@@ -1,4 +1,8 @@
 from datetime import datetime
+from functools import lru_cache
+import json
+from pathlib import Path
+
 from clock import utcnow
 from .base import db
 
@@ -10,6 +14,32 @@ PRODUCT_FALLBACK_IMAGES = {
     'cupcakes': 'https://images.unsplash.com/photo-1486427944299-d1955d23e34d?auto=format&fit=crop&w=1200&q=80',
     'party add-ons': 'https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&w=1200&q=80',
 }
+
+CATEGORY_PHOTO_PRODUCTS = {
+    'cakes': 'Classic Chocolate Cake',
+    'pies': 'Classic Apple Pie',
+    'party add-ons': 'Birthday Party Hat Set',
+}
+
+
+@lru_cache(maxsize=1)
+def _catalogue_photo_replacements():
+    catalogue_path = Path(__file__).resolve().parents[1] / 'data' / 'products.json'
+    with catalogue_path.open(encoding='utf-8') as catalogue:
+        return {
+            product['name']: (product['legacy_image'].partition('?')[0], product['image'])
+            for product in json.load(catalogue)
+            if product.get('legacy_image')
+        }
+
+
+def _product_photo_url(image):
+    from flask import url_for
+
+    if image.startswith(('http://', 'https://')):
+        return image
+    return url_for('static', filename=f'images/products/{image}')
+
 
 PRODUCT_IMAGE_FIT_CHOICES = [
     ('cover', 'Fill frame'),
@@ -66,6 +96,10 @@ class Category(db.Model):
     @property
     def fallback_image_src(self):
         category_name = (self.name or '').lower()
+        representative = CATEGORY_PHOTO_PRODUCTS.get(category_name)
+        replacement = _catalogue_photo_replacements().get(representative)
+        if replacement:
+            return _product_photo_url(replacement[1])
         return PRODUCT_FALLBACK_IMAGES.get(category_name, PRODUCT_FALLBACK_IMAGES['cakes'])
 
 
@@ -90,6 +124,17 @@ class Product(db.Model):
     minimum_notice_hours = db.Column(db.Integer, default=24)
     occasion_tags = db.Column(db.String(300))
     shelf_life_hours = db.Column(db.Integer, default=24)
+    publish_on = db.Column(db.Date)
+    retire_on = db.Column(db.Date)
+    seasonal_price = db.Column(db.Numeric(10, 2))
+    seasonal_from = db.Column(db.Date)
+    seasonal_until = db.Column(db.Date)
+    production_effort = db.Column(db.Integer)
+    pickup_holding_instructions = db.Column(db.Text)
+    care_instructions = db.Column(db.JSON)
+    personalization_enabled = db.Column(db.Boolean)
+    pastry_box_flavour = db.Column(db.Boolean)
+    bulk_gift_box = db.Column(db.Boolean)
     production_source = db.Column(
         db.String(30),
         default=PRODUCT_SOURCE_CENTRAL_KITCHEN,
@@ -97,6 +142,13 @@ class Product(db.Model):
     )
     version = db.Column(db.Integer, default=1, nullable=False)
     created_at    = db.Column(db.DateTime, default=utcnow)
+
+    @property
+    def accepts_cake_message(self):
+        if self.personalization_enabled is not None:
+            return self.personalization_enabled
+        category = self.category.name.lower() if self.category else ""
+        return "cake" in category and "cupcake" not in category
 
     variants     = db.relationship('ProductVariant', backref='product', lazy='dynamic', cascade='all, delete-orphan')
     cart_items   = db.relationship('Cart', backref='product', lazy='dynamic')
@@ -155,19 +207,21 @@ class Product(db.Model):
 
     @property
     def image_src(self):
-        from flask import url_for
+        replacement = _catalogue_photo_replacements().get(self.name)
+        configured_image = self.image_url or self.image
+        # Existing seeded rows may still store the original Unsplash photo.
+        if replacement and configured_image and configured_image.partition('?')[0] == replacement[0]:
+            return _product_photo_url(replacement[1])
         if self.image_url:
             return self.image_url
         if not self.image or self.image == 'default-product.jpg':
             return self.fallback_image_src
-        if self.image.startswith(('http://', 'https://')):
-            return self.image
-        return url_for('static', filename=f'images/products/{self.image}')
+        return _product_photo_url(self.image)
 
     @property
     def fallback_image_src(self):
-        category_name = (self.category.name if self.category else '').lower()
-        return PRODUCT_FALLBACK_IMAGES.get(category_name, PRODUCT_FALLBACK_IMAGES['cakes'])
+        replacement = _catalogue_photo_replacements().get(self.name)
+        return _product_photo_url(replacement[1] if replacement else 'photo-unavailable.svg')
 
     @property
     def image_object_fit(self):
@@ -201,6 +255,8 @@ class ProductVariant(db.Model):
     name       = db.Column(db.String(100), nullable=False)
     price      = db.Column(db.Numeric(10, 2), nullable=False)
     stock      = db.Column(db.Integer, default=0)
+    servings_min = db.Column(db.Integer)
+    servings_max = db.Column(db.Integer)
     sku        = db.Column(db.String(100))
     barcode    = db.Column(db.String(100), unique=True)
     version    = db.Column(db.Integer, default=1, nullable=False)
@@ -233,4 +289,12 @@ class Review(db.Model):
     comment    = db.Column(db.Text)
     admin_reply = db.Column(db.Text)
     admin_reply_at = db.Column(db.DateTime)
+    photo_url = db.Column(db.String(512))
+    photo_ordered_size = db.Column(db.String(100))
     created_at = db.Column(db.DateTime, default=utcnow)
+
+
+class RestockRequest(db.Model):
+    __tablename__ = "restock_requests"
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    variant_id = db.Column(db.Integer, db.ForeignKey("product_variants.id", ondelete="CASCADE"), primary_key=True)

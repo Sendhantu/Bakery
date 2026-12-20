@@ -4,14 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="SweetCrumbs admin — catalogue, orders, and analytics.">
-  <meta name="theme-color" content="#16324f">
+  <meta name="theme-color" content="#fbf8f3">
   <meta name="robots" content="noindex, nofollow">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <link rel="manifest" href="{{ url_for('admin_manifest') }}">
   <title>{% block title %}Admin — {{ bakery_name }}{% endblock %}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400;1,600&amp;family=DM+Sans:wght@300;400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css') }}">
   <!-- Font Awesome only loaded where needed via class; CDN kept for icon fallback -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" media="print" onload="this.media='all'">
@@ -34,23 +35,41 @@
 </head>
 <body data-page-role="admin" data-pwa-scope="admin" data-service-worker-url="{{ url_for('admin_service_worker') }}">
 
+<div class="admin-app-shell">
+<header class="admin-shell-header">
 <nav class="navbar navbar--ops navbar--admin">
-  <div class="flex items-center gap-2">
-    <button class="hamburger admin-menu-toggle" style="display:flex" aria-label="Toggle sidebar">
-      <span></span><span></span><span></span>
+  <div class="admin-toolbar-context">
+    <button class="hamburger admin-menu-toggle" style="display:flex" type="button" aria-label="Collapse sidebar" aria-controls="admin-sidebar" aria-expanded="true" title="Collapse sidebar">
+      <span class="material-symbols-outlined" aria-hidden="true" data-sidebar-toggle-icon>left_panel_close</span>
     </button>
-    <a href="{{ url_for(admin_start_endpoint) }}" class="navbar-brand">
-      Sweet<span>Crumbs</span>
-      <span class="navbar-portal-tag">{{ 'Order Screen' if is_order_screen_user else 'Admin' }}</span>
-    </a>
+    {% if admin_branch_selector_enabled %}
+    <label class="admin-branch-selector" aria-label="Select branch data scope">
+      <span class="material-symbols-outlined" aria-hidden="true">storefront</span>
+      <select data-admin-branch-selector data-selected-value="{{ admin_selected_branch_id or '' }}" data-endpoint="{{ url_for('admin.set_admin_branch_context') }}" aria-label="Branch data scope">
+        <option value="" {{ 'selected' if not admin_selected_branch_id }}>All Branches</option>
+        {% for branch in admin_branch_options %}
+        <option value="{{ branch.id }}" {{ 'selected' if admin_selected_branch_id == branch.id }}>{{ branch.name }}</option>
+        {% endfor %}
+      </select>
+      <span class="material-symbols-outlined admin-branch-chevron" aria-hidden="true">expand_more</span>
+    </label>
+    {% else %}
+    <span class="admin-data-scope"><span class="material-symbols-outlined" aria-hidden="true">storefront</span>{{ admin_data_scope }}</span>
+    {% endif %}
   </div>
   <div class="flex items-center gap-2 admin-toolbar-meta">
-    <a href="{{ portal_urls.customer }}" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">View Site ↗</a>
-    <span class="badge badge-brown">Operations Console</span>
-    <span class="admin-toolbar-user">{{ current_user.name }}</span>
+    <a href="{{ portal_urls.customer }}" class="btn btn-ghost btn-sm" target="_blank" rel="noopener"><span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>View Site</a>
+    {% if can_admin_manager %}
+    <a href="{{ url_for('admin.notifications_admin') }}" class="admin-notifications-link" aria-label="Notifications{% if unread_notifs %}, {{ unread_notifs }} unread{% endif %}" title="Notifications">
+      <span class="material-symbols-outlined" aria-hidden="true">notifications</span>
+      {% if unread_notifs %}<span class="admin-notifications-count">{{ unread_notifs }}</span>{% endif %}
+    </a>
+    {% endif %}
+    <span class="admin-toolbar-user"><span class="material-symbols-outlined" aria-hidden="true">account_circle</span>{{ current_user.name }}</span>
     <a href="{{ url_for('auth.logout') }}" class="btn btn-outline btn-sm">Logout</a>
   </div>
 </nav>
+</header>
 
 <!-- Flash messages with auto-dismiss -->
 <div class="flash-container" id="flash-container">
@@ -67,172 +86,214 @@
 
 <div class="admin-layout">
   <aside class="admin-sidebar" id="admin-sidebar">
-    <div class="admin-sidebar-brand">Admin Console</div>
+    <a href="{{ url_for(admin_start_endpoint) }}" class="admin-sidebar-brand" aria-label="SweetCrumbs Admin Console">
+      <span class="admin-brand-mark"><span class="material-symbols-outlined" aria-hidden="true">bakery_dining</span></span>
+      <span class="admin-brand-copy"><strong>SweetCrumbs</strong><small>{{ 'Order Screen' if is_order_screen_user else 'Admin Console' }}</small></span>
+    </a>
     <ul class="admin-nav">
       {% if not is_order_screen_user %}
-      <li class="section-label">Overview</li>
+      <li class="section-label">Overview &amp; Monitoring</li>
       <li><a href="{{ url_for('admin.dashboard') }}" class="{{ 'active' if request.endpoint == 'admin.dashboard' }}">
-        <span class="icon">📊</span>Dashboard</a></li>
-      {% endif %}
+        <span class="icon material-symbols-outlined" aria-hidden="true">dashboard</span><span>Dashboard</span></a></li>
       {% if can_admin_manager %}
       <li><a href="{{ url_for('admin.analytics') }}" class="{{ 'active' if request.endpoint == 'admin.analytics' }}">
-        <span class="icon">📈</span>Analytics</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">monitoring</span><span>Analytics</span></a></li>
       <li><a href="{{ url_for('admin.notifications_admin') }}" class="{{ 'active' if 'notification' in request.endpoint }}">
-        <span class="icon">🔔</span>Notifications</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">notifications</span><span>Notifications</span></a></li>
       {% endif %}
-      {% if can_admin_owner %}
-      <li><a href="{{ url_for('admin.security_admin') }}" class="{{ 'active' if 'security' in request.endpoint }}">
-        <span class="icon">🔐</span>Security</a></li>
+      {% endif %}
+
+      {% if can_admin_operations and not is_order_screen_user %}
+      <li class="section-label">Sales &amp; Orders</li>
+      <li><a href="{{ url_for('admin.live_past_orders') }}" class="{{ 'active' if request.endpoint == 'admin.live_past_orders' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">sensors</span><span>Live / Past Orders</span></a></li>
+      <li><a href="{{ url_for('admin.orders') }}" class="{{ 'active' if request.endpoint == 'admin.orders' or request.endpoint == 'admin.order_detail' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">receipt_long</span><span>All Orders</span></a></li>
+
+      <li><a href="{{ url_for('admin.payments') }}" class="{{ 'active' if request.endpoint in ['admin.payments', 'admin.payment_detail'] }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">payments</span><span>Payments</span></a></li>
+      {% if can_admin_manager %}
+      <li><a href="{{ url_for('admin.refunds') }}" class="{{ 'active' if request.endpoint in ['admin.refunds', 'admin.refund_detail'] }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">assignment_return</span><span>Refunds &amp; Returns</span></a></li>
+      {% endif %}
+      <li><a href="{{ url_for('admin.modifications') }}" class="{{ 'active' if 'modification' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">edit_note</span><span>Modifications</span></a></li>
       {% endif %}
 
       {% if not is_order_screen_user %}
-      <li class="section-label">Catalogue</li>
-      {% endif %}
+      <li class="section-label">Catalogue &amp; Inventory</li>
       {% if can_admin_manager %}
       <li><a href="{{ url_for('admin.products') }}" class="{{ 'active' if 'product' in request.endpoint }}">
-        <span class="icon">🎂</span>Products</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">bakery_dining</span><span>Products</span></a></li>
       <li><a href="{{ url_for('admin.categories') }}" class="{{ 'active' if 'categor' in request.endpoint }}">
-        <span class="icon">📁</span>Categories</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">category</span><span>Categories</span></a></li>
       {% endif %}
       {% if can_admin_operations and not is_order_screen_user %}
       <li><a href="{{ url_for('admin.inventory') }}" class="{{ 'active' if 'inventory' in request.endpoint }}">
-        <span class="icon">📦</span>Inventory</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">inventory_2</span><span>Inventory</span></a></li>
       {% endif %}
       {% if can_admin_manager %}
       <li><a href="{{ url_for('admin.triage') }}" class="{{ 'active' if request.endpoint == 'admin.triage' }}">
-        <span class="icon">🧠</span>Smart Triage</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">troubleshoot</span><span>Smart Triage</span></a></li>
       <li><a href="{{ url_for('admin.demand_insights') }}" class="{{ 'active' if 'demand_insights' in request.endpoint or 'local_event' in request.endpoint }}">
-        <span class="icon">📈</span>Demand Insights</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">insights</span><span>Demand Insights</span></a></li>
       {% endif %}
       {% if can_admin_operations and not is_order_screen_user %}
       <li><a href="{{ url_for('admin.raw_materials') }}" class="{{ 'active' if 'raw_material' in request.endpoint }}">
-        <span class="icon">🧂</span>Raw Materials</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">grain</span><span>Raw Materials</span></a></li>
+      {% endif %}
       {% endif %}
 
       {% if can_admin_operations and not is_order_screen_user %}
-      <li class="section-label">Orders</li>
-      <li><a href="{{ url_for('admin.live_past_orders') }}" class="{{ 'active' if request.endpoint == 'admin.live_past_orders' }}">
-        <span class="icon">📡</span>Live / Past Orders</a></li>
-      <li><a href="{{ url_for('admin.orders') }}" class="{{ 'active' if request.endpoint == 'admin.orders' }}">
-        <span class="icon">🛒</span>All Orders</a></li>
-      <li><a href="{{ url_for('admin.modifications') }}" class="{{ 'active' if 'modification' in request.endpoint }}">
-        <span class="icon">✏️</span>Modifications</a></li>
+      <li class="section-label">Customers &amp; CRM</li>
+      <li><a href="{{ url_for('admin.customers') }}" class="{{ 'active' if request.endpoint in ['admin.customers','admin.customer_detail'] }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">group</span><span>Patrons &amp; CRM</span></a></li>
       <li><a href="{{ url_for('admin.chat') }}" class="{{ 'active' if 'chat' in request.endpoint }}">
-        <span class="icon">💬</span>Customer Support
+        <span class="icon material-symbols-outlined" aria-hidden="true">support_agent</span><span>Customer Support</span>
         {% if pending_msgs > 0 %}
         <span class="badge badge-orange" style="margin-left:auto;font-size:0.7rem">{{ pending_msgs }}</span>
         {% endif %}
       </a></li>
-      {% endif %}
       {% if can_admin_manager %}
       <li><a href="{{ url_for('admin.reviews') }}" class="{{ 'active' if 'review' in request.endpoint }}">
-        <span class="icon">⭐</span>Reviews</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">reviews</span><span>Reviews &amp; Ratings</span></a></li>
+      <li><a href="{{ url_for('admin.loyalty') }}" class="{{ 'active' if 'loyalty' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">card_membership</span><span>Loyalty &amp; Rewards</span></a></li>
+      <li><a href="{{ url_for('admin.gift_cards') }}" class="{{ 'active' if 'gift_card' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">redeem</span><span>Gift Cards</span></a></li>
+      {% endif %}
+      <li><a href="{{ url_for('admin.blocklist') }}" class="{{ 'active' if 'blocklist' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">gpp_maybe</span><span>Fraud &amp; Blocklist</span></a></li>
       {% endif %}
 
       {% if can_admin_operations and not is_order_screen_user %}
-      <li class="section-label">Customers</li>
-      <li><a href="{{ url_for('admin.customers') }}" class="{{ 'active' if request.endpoint in ['admin.customers','admin.customer_detail'] }}">
-        <span class="icon">👥</span>Customers</a></li>
-      <li><a href="{{ url_for('admin.blocklist') }}" class="{{ 'active' if 'blocklist' in request.endpoint }}">
-        <span class="icon">🛡️</span>Fraud Blocklist</a></li>
-      {% endif %}
+      <li class="section-label">Production &amp; Kitchen</li>
       {% if can_admin_manager %}
-      <li><a href="{{ url_for('admin.loyalty') }}" class="{{ 'active' if 'loyalty' in request.endpoint }}">
-        <span class="icon">⭐</span>Loyalty Points</a></li>
+      <li><a href="{{ url_for('admin.production') }}" class="{{ 'active' if 'production' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">precision_manufacturing</span><span>Production Planning</span></a></li>
+      <li><a href="{{ url_for('admin.batches') }}" class="{{ 'active' if 'batches' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">cookie</span><span>Bake Batches</span></a></li>
       {% endif %}
-
-      {% if can_admin_owner or can_admin_manager %}
-      <li class="section-label">Finance</li>
-      {% if can_admin_owner %}
-      <li><a href="{{ url_for('admin.finance_dashboard') }}" class="{{ 'active' if 'finance' in request.endpoint }}">
-        <span class="icon">💰</span>Finance</a></li>
-      <li><a href="{{ url_for('admin.audit_management') }}" class="{{ 'active' if request.endpoint and 'audit_management' in request.endpoint }}">
-        <span class="icon">▤</span>Audit Management</a></li>
-      {% endif %}
-      {% if can_admin_manager %}
-      <li><a href="{{ url_for('admin.coupons') }}" class="{{ 'active' if 'coupon' in request.endpoint }}">
-        <span class="icon">🎟</span>Coupons</a></li>
-      <li><a href="{{ url_for('admin.gift_cards') }}" class="{{ 'active' if 'gift_card' in request.endpoint }}">
-        <span class="icon">🎁</span>Gift Cards</a></li>
+      {% if can_admin_operations %}
+      <li><a href="{{ url_for('admin.kitchen_display') }}" class="{{ 'active' if 'kitchen_display' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">kitchen</span><span>KDS Terminal</span></a></li>
       {% endif %}
       {% endif %}
 
       {% if can_admin_operations or can_admin_manager or can_admin_owner %}
-      <li class="section-label">{{ 'Order Taking' if is_order_screen_user else 'Delivery' }}</li>
+      <li class="section-label">Delivery &amp; Logistics</li>
       {% if can_admin_manager %}
+      <li><a href="{{ url_for('admin.delivery_overview') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_overview' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">insights</span><span>Delivery Overview</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_map') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_map' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">location_on</span><span>Delivery Map</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_tracking') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_tracking' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">radar</span><span>Live Tracking</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_orders') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_orders' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">delivery_dining</span><span>Delivery Orders</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_issues') }}" class="{{ 'active' if request.endpoint in ('admin.delivery_issues', 'admin.delivery_issue_detail', 'admin.delivery_issue_update') }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">report</span><span>Delivery Issues</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_history') }}" class="{{ 'active' if request.endpoint in ('admin.delivery_history', 'admin.delivery_history_detail') }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">history</span><span>Delivery History</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_reports') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_reports' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">monitoring</span><span>Delivery Reports</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_zones') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_zones' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">map</span><span>Delivery Zones</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_pricing') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_pricing' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">payments</span><span>Delivery Pricing</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_schedule') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_schedule' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">schedule</span><span>Delivery Schedule</span></a></li>
+      <li><a href="{{ url_for('admin.delivery_personnel') }}" class="{{ 'active' if request.endpoint == 'admin.delivery_personnel' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">two_wheeler</span><span>Delivery Personnel</span></a></li>
       <li><a href="{{ url_for('admin.agents') }}" class="{{ 'active' if 'agent' in request.endpoint }}">
-        <span class="icon">🚚</span>Agents</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">manage_accounts</span><span>Rider Accounts</span></a></li>
       <li><a href="{{ url_for('admin.delivery_cash_ledger') }}" class="{{ 'active' if 'delivery_cash' in request.endpoint }}">
-        <span class="icon">💵</span>Delivery Cash</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">point_of_sale</span><span>Delivery Cash</span></a></li>
       <li><a href="{{ url_for('admin.delivery_settings') }}" class="{{ 'active' if 'delivery_settings' in request.endpoint }}">
-        <span class="icon">📍</span>Delivery Settings</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">local_shipping</span><span>Delivery Settings</span></a></li>
       <li><a href="{{ url_for('admin.branches') }}" class="{{ 'active' if 'branches' in request.endpoint }}">
-        <span class="icon">🏬</span>Branches</a></li>
-      <li><a href="{{ url_for('admin.suppliers') }}" class="{{ 'active' if 'suppliers' in request.endpoint }}">
-        <span class="icon">🤝</span>Suppliers</a></li>
-      <li><a href="{{ url_for('admin.production') }}" class="{{ 'active' if 'production' in request.endpoint }}">
-        <span class="icon">🛠️</span>Production</a></li>
-      <li><a href="{{ url_for('admin.batches') }}" class="{{ 'active' if 'batches' in request.endpoint }}">
-        <span class="icon">🧾</span>Batches</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">hub</span><span>Branches</span></a></li>
       {% endif %}
-      {% if can_admin_operations %}
-      {% if not is_order_screen_user %}
-      <li><a href="{{ url_for('admin.kitchen_display') }}" class="{{ 'active' if 'kitchen_display' in request.endpoint }}">
-        <span class="icon">🔥</span>KDS</a></li>
       {% endif %}
-      <li><a href="{{ url_for('admin.pos_terminal') }}" class="{{ 'active' if 'pos_terminal' in request.endpoint }}">
-        <span class="icon">₹</span>POS Terminal</a></li>
-      <li><a href="{{ url_for('admin.pos') }}" class="{{ 'active' if request.endpoint == 'admin.pos' }}">
-        <span class="icon">🧾</span>Walk-in Orders</a></li>
-      {% if not is_order_screen_user %}
+
+      {% if can_admin_operations and not is_order_screen_user %}
+      <li class="section-label">Procurement &amp; Supply</li>
       <li><a href="{{ url_for('admin.vendors') }}" class="{{ 'active' if 'vendor' in request.endpoint }}">
-        <span class="icon">🏢</span>Vendors</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">store</span><span>Vendors</span></a></li>
       <li><a href="{{ url_for('admin.purchase_orders') }}" class="{{ 'active' if request.endpoint in ['admin.purchase_orders', 'admin.new_purchase_order', 'admin.purchase_order_detail'] }}">
-        <span class="icon">📋</span>Purchase Orders</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">order_approve</span><span>Purchase Orders</span></a></li>
       <li><a href="{{ url_for('admin.purchase_order_updates') }}" class="{{ 'active' if request.endpoint == 'admin.purchase_order_updates' }}">
-        <span class="icon">🔔</span>Purchase Updates</a></li>
-      {% endif %}
-      {% endif %}
-      {% if can_admin_owner %}
-      <li><a href="{{ url_for('admin.staff') }}" class="{{ 'active' if 'staff' in request.endpoint }}">
-        <span class="icon">👥</span>Staff</a></li>
-      {% endif %}
+        <span class="icon material-symbols-outlined" aria-hidden="true">update</span><span>Purchase Updates</span></a></li>
       {% if can_admin_manager %}
+      <li><a href="{{ url_for('admin.suppliers') }}" class="{{ 'active' if 'suppliers' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">handshake</span><span>Suppliers</span></a></li>
+      {% endif %}
+      {% endif %}
+
+      {% if can_admin_owner %}
+      <li class="section-label">Finance &amp; Ledger</li>
+      <li><a href="{{ url_for('admin.finance_dashboard') }}" class="{{ 'active' if 'finance' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">account_balance</span><span>Finance</span></a></li>
+      <li><a href="{{ url_for('admin.audit_management') }}" class="{{ 'active' if request.endpoint and 'audit_management' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">fact_check</span><span>Audit Management</span></a></li>
+      {% endif %}
+
+      {% if can_admin_manager and not is_order_screen_user %}
+      <li class="section-label">Growth &amp; Operations</li>
+      <li><a href="{{ url_for('admin.coupons') }}" class="{{ 'active' if 'coupon' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">confirmation_number</span><span>Coupons</span></a></li>
       <li><a href="{{ url_for('admin.subscriptions_admin') }}" class="{{ 'active' if 'subscription' in request.endpoint }}">
-        <span class="icon">📆</span>Subscriptions</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">event_repeat</span><span>Subscriptions</span></a></li>
       <li><a href="{{ url_for('admin.corporate_dashboard') }}" class="{{ 'active' if 'corporate' in request.endpoint }}">
-        <span class="icon">🏢</span>Corporate</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">domain</span><span>Corporate</span></a></li>
       <li><a href="{{ url_for('admin.table_qr') }}" class="{{ 'active' if 'table_qr' in request.endpoint }}">
-        <span class="icon">▦</span>Table QR Codes</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">qr_code_2</span><span>Table QR Codes</span></a></li>
       <li><a href="{{ url_for('admin.pricing') }}" class="{{ 'active' if request.endpoint == 'admin.pricing' }}">
-        <span class="icon">🏷️</span>Pricing</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">sell</span><span>Pricing</span></a></li>
+      {% endif %}
+
+      {% if can_admin_owner or can_admin_manager or (can_admin_operations and not is_order_screen_user) %}
+      <li class="section-label">System &amp; Platform</li>
       {% endif %}
       {% if can_admin_owner %}
+      <li class="section-label">Staff &amp; Access</li>
+      <li><a href="{{ url_for('admin.staff') }}" class="{{ 'active' if 'staff' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">badge</span><span>Staff</span></a></li>
+      <li><a href="{{ url_for('admin.security_admin') }}" class="{{ 'active' if 'security' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">security</span><span>Security</span></a></li>
       <li><a href="{{ url_for('admin.audit') }}" class="{{ 'active' if request.endpoint == 'admin.audit' }}">
-        <span class="icon">🛡️</span>Audit Log</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">receipt_long</span><span>Audit Log</span></a></li>
       {% endif %}
       {% if can_admin_manager %}
       <li><a href="{{ url_for('admin.offline_admin') }}" class="{{ 'active' if request.endpoint == 'admin.offline_admin' }}">
-        <span class="icon">📴</span>Offline / Sync</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">sync_problem</span><span>Offline / Sync</span></a></li>
+      <li><a href="{{ url_for('admin.queue_monitor') }}" class="{{ 'active' if 'queue_monitor' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">queue</span><span>Queues</span></a></li>
       {% endif %}
       {% if can_admin_operations and not is_order_screen_user %}
       <li><a href="{{ url_for('admin.qr_scanner') }}" class="{{ 'active' if request.endpoint == 'admin.qr_scanner' }}">
-        <span class="icon">📷</span>QR Scanner</a></li>
+        <span class="icon material-symbols-outlined" aria-hidden="true">qr_code_scanner</span><span>QR Scanner</span></a></li>
       {% endif %}
-      {% if can_admin_manager %}
-      <li><a href="{{ url_for('admin.queue_monitor') }}" class="{{ 'active' if 'queue_monitor' in request.endpoint }}">
-        <span class="icon">📡</span>Queues</a></li>
+      {% if can_admin_operations %}
+      <li class="section-label">Order Taking</li>
+      <li><a href="{{ url_for('admin.pos_terminal') }}" class="{{ 'active' if 'pos_terminal' in request.endpoint }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">point_of_sale</span><span>POS Terminal</span></a></li>
+
       {% endif %}
+      {% if current_user.is_authenticated %}
+      <li class="section-label">My Account</li>
+      <li><a href="{{ url_for('admin.my_login') }}" class="{{ 'active' if request.endpoint == 'admin.my_login' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">manage_accounts</span><span>My Login Details</span></a></li>
       {% endif %}
     </ul>
   </aside>
-  <main class="admin-main" id="admin-main" tabindex="-1" aria-live="polite">{% block content %}{% endblock %}</main>
+  <main class="admin-main" id="admin-main" tabindex="-1">{% block content %}{% endblock %}</main>
+</div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
 <script src="{{ url_for('static', filename='js/main.js') }}"></script>
-
 <script>
 // Auto-dismiss flash messages after 5s
 (function() {

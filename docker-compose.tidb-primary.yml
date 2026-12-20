@@ -1,0 +1,23 @@
+# Optional override for the selected production topology:
+# app services write to TiDB; the local MySQL service remains available as the
+# TiCDC sink/replica target.
+services:
+  customer_web:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the TiDB mysql+pymysql URL}
+
+  admin_web:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the TiDB mysql+pymysql URL}
+
+  delivery_web:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the TiDB mysql+pymysql URL}
+
+  db_migrate:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the TiDB mysql+pymysql URL}
+
+  celery_worker:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the TiDB mysql+pymysql URL}

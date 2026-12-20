@@ -15,6 +15,22 @@
   {% endif %}
 </div>
 
+{% set rating_total = rating_breakdown.values()|sum %}
+<section class="card review-rating-breakdown" aria-label="Review rating breakdown">
+  <div class="card-header">Rating Breakdown <span class="text-sm text-muted">{{ rating_total }} reviews</span></div>
+  <div class="card-body">
+    {% for rating, count in rating_breakdown.items() %}
+    <div class="review-rating-row">
+      <span>{{ rating }} star{% if rating != 1 %}s{% endif %}</span>
+      <div class="review-rating-track" role="img" aria-label="{{ count }} reviews rated {{ rating }} out of 5">
+        <span style="width:{{ ((count / rating_total * 100) if rating_total else 0)|round(1) }}%"></span>
+      </div>
+      <strong>{{ count }}</strong>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
 {% if reviews %}
 <div style="display:flex;flex-direction:column;gap:1rem">
   {% for review in reviews %}

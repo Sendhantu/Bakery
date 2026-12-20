@@ -519,6 +519,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <input class="form-control" type="text" name="variant_name[]" placeholder="e.g. 1 kg" required>
           <input class="form-control" type="number" name="variant_price[]" placeholder="Price" required>
           <input class="form-control" type="number" name="variant_stock[]" placeholder="Stock">
+          <input class="form-control" name="variant_servings[]" aria-label="Estimated servings, for example 6-8" placeholder="Serves e.g. 6-8">
           <button type="button" class="btn btn-ghost text-muted remove-variant-btn" style="flex-shrink:0">x</button>
         `;
         row.querySelector('.remove-variant-btn')?.addEventListener('click', () => row.remove());
@@ -552,6 +553,146 @@ document.addEventListener('DOMContentLoaded', () => {
       if (button.dataset.removeMaterialBound === 'true') return;
       button.dataset.removeMaterialBound = 'true';
       button.addEventListener('click', () => button.closest('.material-row')?.remove());
+    });
+  };
+
+  const initAdminProductDetails = (root = document) => {
+    const dialog = root.querySelector('.product-detail-dialog');
+    const body = dialog?.querySelector('[data-product-detail-body]');
+    if (!dialog || !body || dialog.dataset.detailsBound === 'true') return;
+    dialog.dataset.detailsBound = 'true';
+    let opener = null;
+
+    root.querySelectorAll('[data-open-product-details]').forEach((button) => {
+      button.addEventListener('click', () => {
+        button.closest('.admin-product-actions')?.removeAttribute('open');
+        const template = root.getElementById?.(button.dataset.openProductDetails)
+          || document.getElementById(button.dataset.openProductDetails);
+        if (!template || typeof dialog.showModal !== 'function') return;
+        opener = button;
+        body.replaceChildren(template.content.cloneNode(true));
+        initImageFallbacks(body);
+        dialog.showModal();
+        dialog.querySelector('[data-close-product-details]')?.focus({preventScroll: true});
+      });
+    });
+
+    dialog.querySelector('[data-close-product-details]')?.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', (event) => {
+      const tab = event.target.closest('[data-product-detail-tab]');
+      if (tab) {
+        const key = tab.dataset.productDetailTab;
+        dialog.querySelectorAll('[data-product-detail-tab]').forEach((item) => {
+          item.setAttribute('aria-selected', String(item === tab));
+        });
+        dialog.querySelectorAll('[data-product-detail-panel]').forEach((panel) => {
+          panel.hidden = panel.dataset.productDetailPanel !== key;
+        });
+      }
+      if (event.target === dialog) dialog.close();
+    });
+    dialog.addEventListener('close', () => {
+      body.replaceChildren();
+      opener?.focus({preventScroll: true});
+      opener = null;
+    });
+  };
+
+  const initAdminProductsControls = (root = document) => {
+    const page = root.querySelector('.admin-products-page');
+    if (!page || page.dataset.productsBound === 'true') return;
+    page.dataset.productsBound = 'true';
+
+    const rows = Array.from(page.querySelectorAll('[data-product-row]'));
+    const selectAll = page.querySelector('[data-select-all-products]');
+    const selectionCount = page.querySelector('[data-products-selection-count]');
+    const status = page.querySelector('[data-products-export-status]');
+    const productRows = page.querySelector('[data-products-view]');
+    page.querySelectorAll('[data-products-view-toggle]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const view = button.dataset.productsViewToggle;
+        if (!productRows || !['list', 'grid'].includes(view)) return;
+        productRows.dataset.productsView = view;
+        page.querySelectorAll('[data-products-view-toggle]').forEach((toggle) => {
+          const active = toggle === button;
+          toggle.setAttribute('aria-pressed', String(active));
+          toggle.classList.toggle('is-active', active);
+        });
+      });
+    });
+    const refreshSelection = () => {
+      const checked = rows.filter((row) => row.querySelector('[data-product-select]')?.checked);
+      if (selectionCount) selectionCount.textContent = `${checked.length} selected`;
+      if (selectAll) {
+        selectAll.checked = rows.length > 0 && checked.length === rows.length;
+        selectAll.indeterminate = checked.length > 0 && checked.length < rows.length;
+      }
+    };
+
+    selectAll?.addEventListener('change', () => {
+      rows.forEach((row) => {
+        const checkbox = row.querySelector('[data-product-select]');
+        if (checkbox) checkbox.checked = selectAll.checked;
+      });
+      refreshSelection();
+    });
+    rows.forEach((row) => row.querySelector('[data-product-select]')?.addEventListener('change', refreshSelection));
+
+    page.querySelector('[data-export-products]')?.addEventListener('click', () => {
+      const selectedRows = rows.filter((row) => row.querySelector('[data-product-select]')?.checked);
+      const exportRows = selectedRows.length ? selectedRows : rows;
+      const fields = [
+        ['Product', 'productName'], ['Category', 'category'], ['Price', 'price'],
+        ['Stock', 'stock'], ['Status', 'status'], ['Preorder', 'preorder'],
+        ['Featured', 'featured'], ['SKU', 'sku'],
+      ];
+      const escapeCsv = (value) => {
+        let text = String(value ?? '');
+        if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+        return `"${text.replace(/"/g, '""')}"`;
+      };
+      const lines = [
+        fields.map(([label]) => escapeCsv(label)).join(','),
+        ...exportRows.map((row) => fields.map(([, key]) => escapeCsv(row.dataset[key])).join(',')),
+      ];
+      const url = URL.createObjectURL(new Blob([lines.join('\r\n')], {type: 'text/csv;charset=utf-8'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'sweetcrumbs-products.csv';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (status) status.textContent = `Exported ${exportRows.length} product${exportRows.length === 1 ? '' : 's'}.`;
+    });
+
+    page.querySelector('[data-print-products]')?.addEventListener('click', () => window.print());
+    page.querySelector('[data-submit-on-change]')?.addEventListener('change', (event) => {
+      event.currentTarget.form?.requestSubmit();
+    });
+    refreshSelection();
+  };
+
+  const initGiftCardPreview = (root = document) => {
+    const dialog = root.querySelector('[data-gift-card-preview-dialog]');
+    const opener = root.querySelector('[data-open-gift-card-preview]');
+    const form = root.querySelector('#issue-gift-card-form form');
+    if (!dialog || !opener || !form || dialog.dataset.previewBound === 'true') return;
+    dialog.dataset.previewBound = 'true';
+
+    const amount = dialog.querySelector('[data-gift-preview-amount]');
+    const recipient = dialog.querySelector('[data-gift-preview-recipient]');
+    const message = dialog.querySelector('[data-gift-preview-message]');
+    opener.addEventListener('click', () => {
+      const value = Number(form.querySelector('[name="amount"]')?.value || 0);
+      const email = form.querySelector('[name="recipient_email"]')?.value.trim();
+      const note = form.querySelector('[name="message"]')?.value.trim();
+      if (amount) amount.textContent = `₹${value.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+      if (recipient) recipient.textContent = email || 'Gift card recipient';
+      if (message) message.textContent = note || 'A little something sweet.';
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+    });
+    dialog.querySelector('[data-close-gift-card-preview]')?.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) dialog.close();
     });
   };
 
@@ -811,10 +952,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const storageKey = 'sweetcrumbs:shop-ai-chat:v1';
     const welcomeMessage = 'Hi! I can help you find cakes, pastries, breads, and other bakery products. What are you looking for today?';
     const suggestions = [
-      '🎂 Show me chocolate cakes',
-      '🌿 Suggest an eggless cake under ₹1,000',
-      '🎉 I need a birthday cake for 10 people',
-      '🚚 Show products available for delivery today',
+      {label: '🎂 Birthday Cakes', query: 'Show me birthday cakes'},
+      {label: '🌿 Eggless Options', query: 'Show me eggless cake options'},
+      {label: '🎨 Custom Cakes', query: 'I would like a customised cake'},
+      {label: '💰 Under ₹800', query: 'Show me cakes under ₹800'},
+      {label: '🍫 Chocolate Cakes', query: 'Show me chocolate cakes'},
+      {label: '🚚 Same Day Delivery', query: 'Show products available for same day delivery'},
     ];
 
     let open = false;
@@ -1112,6 +1255,7 @@ document.addEventListener('DOMContentLoaded', () => {
       panel.classList.toggle('is-open', nextOpen);
       panel.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
       if (fab) fab.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      document.body.classList.toggle('ai-shop-panel-open', nextOpen);
       if (nextOpen) {
         if (authenticated) {
           loginPrompt?.setAttribute('hidden', '');
@@ -1167,8 +1311,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'ai-shop-suggestion-chip';
-        chip.textContent = suggestion;
-        chip.addEventListener('click', () => sendUserMessage(suggestion));
+        const label = typeof suggestion === 'string' ? suggestion : suggestion.label;
+        const query = typeof suggestion === 'string' ? suggestion : suggestion.query;
+        chip.textContent = label;
+        chip.addEventListener('click', () => sendUserMessage(query));
         wrap.appendChild(chip);
       });
       log.appendChild(wrap);
@@ -1629,6 +1775,9 @@ document.addEventListener('DOMContentLoaded', () => {
     applyCsrfToForms(root);
     initImageFallbacks(root);
     initConfirmDialogs(root);
+    initAdminProductDetails(root);
+    initAdminProductsControls(root);
+    initGiftCardPreview(root);
     initToggleTargets(root);
     initMapToggles(root);
     initCancelTimers(root);
@@ -1647,6 +1796,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const isAdminPage = body.dataset.pageRole === 'admin' || Boolean(document.querySelector('.admin-layout'));
   const authStateStorageKey = 'sweetcrumbs:auth-state';
   const adminScrollStorageKey = 'sweetcrumbs:admin-scroll-state';
+  const adminSidebarScrollStorageKey = 'sweetcrumbs:admin-sidebar-scroll-top';
   let refreshLiveSections = async () => {};
   let liveRefreshTimer = null;
 
@@ -1705,6 +1855,25 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
+  const saveAdminSidebarScrollPosition = () => {
+    if (!isAdminPage) return;
+    const sidebar = document.querySelector('.admin-sidebar');
+    if (sidebar) sessionStorage.setItem(adminSidebarScrollStorageKey, String(sidebar.scrollTop));
+  };
+
+  const restoreAdminSidebarScrollPosition = () => {
+    if (!isAdminPage) return;
+    const sidebar = document.querySelector('.admin-sidebar');
+    const savedScrollTop = Number(sessionStorage.getItem(adminSidebarScrollStorageKey));
+    if (!sidebar || !Number.isFinite(savedScrollTop) || savedScrollTop < 0) return;
+
+    const restore = () => { sidebar.scrollTop = savedScrollTop; };
+    window.requestAnimationFrame(() => {
+      restore();
+      window.setTimeout(restore, 80);
+    });
+  };
+
   const hasActiveEditor = () => {
     const activeElement = document.activeElement;
     if (!activeElement) return false;
@@ -1712,6 +1881,8 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   window.addEventListener('load', restoreAdminScrollState, { once: true });
+  window.addEventListener('load', restoreAdminSidebarScrollPosition, { once: true });
+  window.addEventListener('pagehide', saveAdminSidebarScrollPosition);
   initializeUiBindings(document);
   syncAuthStateAcrossTabs();
 
@@ -1760,7 +1931,9 @@ document.addEventListener('DOMContentLoaded', () => {
     root.querySelectorAll?.('.flash-msg').forEach((flash) => {
       if (flash.dataset.dismissBound === 'true') return;
       flash.dataset.dismissBound = 'true';
+      flash.querySelector('[data-flash-dismiss]')?.addEventListener('click', () => flash.remove());
       setTimeout(() => {
+        if (!flash.isConnected) return;
         flash.style.animation = 'slideIn 0.3s ease reverse';
         setTimeout(() => flash.remove(), 300);
       }, 4500);
@@ -1769,11 +1942,12 @@ document.addEventListener('DOMContentLoaded', () => {
   scheduleFlashDismissal(document);
 
   // ─── Hamburger Menu ──────────────────────────────
-  const ham = document.querySelector('.hamburger');
+  const ham = document.querySelector('.hamburger:not(.admin-menu-toggle)');
   const navLinks = document.querySelector('.nav-links');
   const setNavOpen = (open) => {
     navLinks?.classList.toggle('open', open);
     ham?.classList.toggle('active', open);
+    ham?.setAttribute('aria-expanded', open ? 'true' : 'false');
     document.body.classList.toggle('nav-open', open);
   };
   ham?.addEventListener('click', () => {
@@ -1783,6 +1957,11 @@ document.addEventListener('DOMContentLoaded', () => {
   navLinks?.querySelectorAll('a').forEach((link) => {
     link.addEventListener('click', () => setNavOpen(false));
   });
+  document.addEventListener('click', (event) => {
+    if (!document.body.classList.contains('nav-open')) return;
+    const nav = document.querySelector('.navbar');
+    if (nav && !nav.contains(event.target)) setNavOpen(false);
+  });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') setNavOpen(false);
   });
@@ -1790,11 +1969,70 @@ document.addEventListener('DOMContentLoaded', () => {
   // ─── Admin Sidebar Toggle ────────────────────────
   const adminToggle = document.querySelector('.admin-menu-toggle');
   const adminSidebar = document.querySelector('.admin-sidebar');
+  const adminSidebarStorageKey = 'sweetcrumbs:admin-sidebar-collapsed';
+  const adminSidebarIsDesktop = () => window.matchMedia('(min-width: 1101px)').matches;
+  const syncAdminSidebarToggle = () => {
+    if (!adminToggle) return;
+    const collapsed = document.body.classList.contains('admin-sidebar-collapsed');
+    const mobileOpen = adminSidebar?.classList.contains('open') || false;
+    const expanded = adminSidebarIsDesktop() ? !collapsed : mobileOpen;
+    const label = expanded ? 'Collapse sidebar' : 'Expand sidebar';
+    adminToggle.setAttribute('aria-label', label);
+    adminToggle.setAttribute('title', label);
+    adminToggle.setAttribute('aria-expanded', String(expanded));
+    const icon = adminToggle.querySelector('[data-sidebar-toggle-icon]');
+    if (icon) icon.textContent = expanded ? 'left_panel_close' : 'left_panel_open';
+  };
+
+  const decorateAdminSidebarLinks = () => {
+    adminSidebar?.querySelectorAll('.admin-nav a').forEach((link) => {
+      const label = link.querySelector(':scope > span:not(.icon)')?.textContent.trim();
+      if (label) link.title = label;
+    });
+  };
+
+  if (adminToggle && adminSidebar) {
+    try {
+      if (adminSidebarIsDesktop()
+        && localStorage.getItem(adminSidebarStorageKey) === 'true') {
+        document.body.classList.add('admin-sidebar-collapsed');
+      }
+    } catch (error) {
+      console.warn('Sidebar preference storage is unavailable.', error);
+    }
+    decorateAdminSidebarLinks();
+    syncAdminSidebarToggle();
+  }
+  adminSidebar?.addEventListener('scroll', saveAdminSidebarScrollPosition, { passive: true });
   adminToggle?.addEventListener('click', () => {
-    adminSidebar?.classList.toggle('open');
+    if (!adminSidebar) return;
+    if (adminSidebarIsDesktop()) {
+      const collapsed = document.body.classList.toggle('admin-sidebar-collapsed');
+      try {
+        localStorage.setItem(adminSidebarStorageKey, String(collapsed));
+      } catch (error) {
+        console.warn('Unable to persist the sidebar preference.', error);
+      }
+      adminSidebar.classList.remove('open');
+    } else {
+      adminSidebar.classList.toggle('open');
+    }
+    syncAdminSidebarToggle();
+  });
+  window.addEventListener('resize', () => {
+    if (adminSidebarIsDesktop()) adminSidebar?.classList.remove('open');
+    syncAdminSidebarToggle();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || adminSidebarIsDesktop() || !adminSidebar?.classList.contains('open')) return;
+    adminSidebar.classList.remove('open');
+    syncAdminSidebarToggle();
   });
 
   const adminScriptCache = new Set();
+  let activeFinanceNavigationController = null;
+  let financeNavigationRevision = 0;
+  let adminNavigationDepth = 0;
 
   const getAdminMain = () => document.querySelector('#admin-main, .admin-main');
 
@@ -1803,7 +2041,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (event.defaultPrevented || event.button !== 0) return false;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
     if (link.target === '_blank' || link.hasAttribute('download')) return false;
-    if (!link.closest('.admin-sidebar, .navbar--admin')) return false;
+    const financeContext = window.location.pathname.startsWith('/admin/finance')
+      || Boolean(link.closest('.finance-page'));
+    if (!link.closest('.admin-sidebar, .navbar--admin') && !financeContext) return false;
 
     const href = link.getAttribute('href');
     if (!href || href.startsWith('#')) return false;
@@ -1874,25 +2114,96 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   };
 
-  const updateAdminShellFromDocument = (nextDocument, targetUrl) => {
+  const financeFormValues = (root) => {
+    const form = root?.querySelector('[data-finance-period-form]');
+    if (!form) return '';
+    const values = new URLSearchParams();
+    ['period', 'start_date', 'end_date'].forEach((name) => {
+      const field = form.elements.namedItem(name);
+      if (field) values.set(name, field.value);
+    });
+    return values.toString();
+  };
+
+  const syncBranchSelector = (nextDocument) => {
+    const currentSelector = document.querySelector('[data-admin-branch-selector]');
+    const nextSelector = nextDocument.querySelector('[data-admin-branch-selector]');
+    if (!currentSelector || !nextSelector) return;
+    currentSelector.innerHTML = nextSelector.innerHTML;
+    currentSelector.value = nextSelector.value;
+  };
+
+  const updateFinancePageFromDocument = (currentMain, nextMain, targetUrl) => {
+    const currentFinance = currentMain.querySelector('.finance-page');
+    const nextFinance = nextMain.querySelector('.finance-page');
+    const currentPanel = currentFinance?.querySelector('.finance-section-panel');
+    const nextPanel = nextFinance?.querySelector('.finance-section-panel');
+    if (!currentFinance || !nextFinance || !currentPanel || !nextPanel) return false;
+    syncBranchSelector(nextMain.ownerDocument);
+
+    const periodChanged = financeFormValues(currentFinance) !== financeFormValues(nextFinance);
+    currentPanel.replaceWith(nextPanel);
+
+    if (periodChanged) {
+      const currentFilter = currentFinance.querySelector('.finance-filter-card');
+      const nextFilter = nextFinance.querySelector('.finance-filter-card');
+      if (!currentFilter || !nextFilter) return false;
+      currentFilter.replaceWith(nextFilter);
+    }
+
+    const currentTabs = currentFinance.querySelectorAll('.finance-section-nav a');
+    const nextTabs = nextFinance.querySelectorAll('.finance-section-nav a');
+    currentTabs.forEach((tab, index) => {
+      if (nextTabs[index]) tab.href = nextTabs[index].href;
+      tab.classList.toggle('active', nextTabs[index]?.classList.contains('active') || false);
+    });
+    const currentHeaderActions = currentFinance.querySelectorAll('.finance-header-actions a');
+    const nextHeaderActions = nextFinance.querySelectorAll('.finance-header-actions a');
+    currentHeaderActions.forEach((link, index) => {
+      if (nextHeaderActions[index]) link.href = nextHeaderActions[index].href;
+    });
+    const currentSectionField = currentFinance.querySelector('[data-finance-period-form] input[name="section"]');
+    const nextSectionField = nextFinance.querySelector('[data-finance-period-form] input[name="section"]');
+    if (currentSectionField && nextSectionField) currentSectionField.value = nextSectionField.value;
+    const activeTab = nextFinance.querySelector('.finance-section-nav a.active');
+    if (activeTab) targetUrl.search = new URL(activeTab.href).search;
+    currentMain.dataset.currentUrl = targetUrl.toString();
+    initializeUiBindings(currentPanel);
+    initCharts();
+    setupLiveRefresh();
+    scheduleFlashDismissal(currentMain);
+    document.dispatchEvent(new CustomEvent('sweetcrumbs:admin-page-loaded', {
+      detail: { root: currentFinance, url: targetUrl.toString() },
+    }));
+    return true;
+  };
+
+  const updateAdminShellFromDocument = (nextDocument, targetUrl, {preserveAdminNavigation = false} = {}) => {
     const currentMain = getAdminMain();
     const nextMain = nextDocument.querySelector('#admin-main, .admin-main');
     if (!currentMain || !nextMain) return false;
+    syncBranchSelector(nextDocument);
 
     const nextTitle = nextDocument.querySelector('title')?.textContent;
     if (nextTitle) document.title = nextTitle;
 
-    const currentFlash = document.querySelector('#flash-container');
-    const nextFlash = nextDocument.querySelector('#flash-container');
-    if (currentFlash && nextFlash) {
-      currentFlash.innerHTML = nextFlash.innerHTML;
-      scheduleFlashDismissal(currentFlash);
+    if (!preserveAdminNavigation) {
+      const currentFlash = document.querySelector('#flash-container');
+      const nextFlash = nextDocument.querySelector('#flash-container');
+      if (currentFlash && nextFlash) {
+        currentFlash.innerHTML = nextFlash.innerHTML;
+        scheduleFlashDismissal(currentFlash);
+      }
     }
 
-    const currentNav = document.querySelector('.admin-nav');
+      const currentNav = document.querySelector('.admin-nav');
     const nextNav = nextDocument.querySelector('.admin-nav');
-    if (currentNav && nextNav) {
+    if (!preserveAdminNavigation && currentNav && nextNav) {
+      const sidebarScrollTop = document.querySelector('.admin-sidebar')?.scrollTop || 0;
       currentNav.innerHTML = nextNav.innerHTML;
+      decorateAdminSidebarLinks();
+      const sidebar = document.querySelector('.admin-sidebar');
+      if (sidebar) sidebar.scrollTop = sidebarScrollTop;
     }
 
     stopAdminPageMedia();
@@ -1906,12 +2217,23 @@ document.addEventListener('DOMContentLoaded', () => {
     return true;
   };
 
-  const loadAdminPage = async (href, {push = true, focusMain = true} = {}) => {
+  const loadAdminPage = async (href, {push = true, focusMain = true, preserveScroll = false} = {}) => {
     const targetUrl = new URL(href, window.location.href);
     const currentUrl = new URL(window.location.href);
     const currentPath = `${currentUrl.pathname}${currentUrl.search}`;
     const targetPath = `${targetUrl.pathname}${targetUrl.search}`;
     const adminMain = getAdminMain();
+    const savedMainScrollTop = preserveScroll ? (adminMain?.scrollTop || 0) : 0;
+    const financeDashboardTransition = currentUrl.pathname === '/admin/finance'
+      && targetUrl.pathname === '/admin/finance'
+      && Boolean(adminMain?.querySelector('.finance-page'));
+    const financeNavigation = currentUrl.pathname.startsWith('/admin/finance')
+      || targetUrl.pathname.startsWith('/admin/finance');
+    const loadingPanel = financeDashboardTransition
+      ? adminMain.querySelector('.finance-section-panel')
+      : null;
+    let financeRevision = null;
+    let financeController = null;
 
     if (!adminMain) {
       window.location.href = targetUrl.toString();
@@ -1924,13 +2246,34 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (push && targetPath === currentPath) {
-      adminSidebar?.classList.remove('open');
-      if (focusMain) adminMain.focus({ preventScroll: true });
+      if (financeDashboardTransition && activeFinanceNavigationController) {
+        activeFinanceNavigationController.abort();
+        activeFinanceNavigationController = null;
+        financeNavigationRevision += 1;
+        loadingPanel?.classList.remove('is-loading');
+        loadingPanel?.removeAttribute('aria-busy');
+      }
+      if (!financeNavigation) {
+        adminSidebar?.classList.remove('open');
+        if (focusMain) adminMain.focus({ preventScroll: true });
+      }
       return;
     }
 
-    adminMain.classList.add('is-loading');
-    adminMain.setAttribute('aria-busy', 'true');
+    if (financeDashboardTransition) {
+      financeRevision = ++financeNavigationRevision;
+      activeFinanceNavigationController?.abort();
+      financeController = new AbortController();
+      activeFinanceNavigationController = financeController;
+    }
+
+    if (loadingPanel) {
+      loadingPanel.classList.add('is-loading');
+      loadingPanel.setAttribute('aria-busy', 'true');
+    } else {
+      adminMain.classList.add('is-loading');
+      adminMain.setAttribute('aria-busy', 'true');
+    }
 
     try {
       const response = await fetch(targetUrl.toString(), {
@@ -1940,40 +2283,78 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         credentials: 'same-origin',
         cache: 'no-store',
+        signal: financeController?.signal,
       });
       if (!response.ok) throw new Error(`Admin navigation failed with status ${response.status}`);
+      if (financeDashboardTransition && financeRevision !== financeNavigationRevision) return;
 
       const html = await response.text();
+      if (financeDashboardTransition && financeRevision !== financeNavigationRevision) return;
       const nextDocument = new DOMParser().parseFromString(html, 'text/html');
       const nextMain = nextDocument.querySelector('#admin-main, .admin-main');
       if (!nextMain) {
-        window.location.href = targetUrl.toString();
-        return;
+        throw new Error('Admin navigation response did not contain the page content.');
       }
 
-      const swapped = updateAdminShellFromDocument(nextDocument, targetUrl);
+      const swapped = financeDashboardTransition
+        ? updateFinancePageFromDocument(adminMain, nextMain, targetUrl)
+        : updateAdminShellFromDocument(nextDocument, targetUrl, {preserveAdminNavigation: financeNavigation});
       if (!swapped) {
-        window.location.href = targetUrl.toString();
-        return;
+        throw new Error('Admin navigation response did not contain the expected content.');
       }
 
-      await executeAdminPageScripts(nextDocument, nextMain);
-      document.dispatchEvent(new CustomEvent('sweetcrumbs:admin-page-loaded', {
-        detail: { root: getAdminMain(), url: targetUrl.toString() },
-      }));
-      if (push) window.history.pushState({ adminPage: true }, '', targetUrl.toString());
-      adminSidebar?.classList.remove('open');
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      if (!financeDashboardTransition) {
+        await executeAdminPageScripts(nextDocument, nextMain);
+        document.dispatchEvent(new CustomEvent('sweetcrumbs:admin-page-loaded', {
+          detail: { root: getAdminMain(), url: targetUrl.toString() },
+        }));
+      }
+      if (push) {
+        window.history.pushState({ adminPage: true }, '', targetUrl.toString());
+        adminNavigationDepth += 1;
+      }
+      if (!financeDashboardTransition) {
+        adminSidebar?.classList.remove('open');
+        syncAdminSidebarToggle();
+      }
       const updatedMain = getAdminMain();
-      if (focusMain) updatedMain?.focus({ preventScroll: true });
+      if (preserveScroll) updatedMain?.scrollTo({ top: savedMainScrollTop, behavior: 'auto' });
+      else if (!financeNavigation) window.scrollTo({ top: 0, behavior: 'auto' });
+      if (focusMain && !financeDashboardTransition) updatedMain?.focus({ preventScroll: true });
     } catch (error) {
+      if (error.name === 'AbortError') return;
       console.error('Unable to load admin page without refresh.', error);
-      window.location.href = targetUrl.toString();
+      if (!financeDashboardTransition && !financeNavigation) window.location.href = targetUrl.toString();
     } finally {
+      if (financeDashboardTransition && financeRevision !== financeNavigationRevision) return;
       const updatedMain = getAdminMain();
-      updatedMain?.classList.remove('is-loading');
-      updatedMain?.removeAttribute('aria-busy');
+      if (loadingPanel) {
+        loadingPanel.classList.remove('is-loading');
+        loadingPanel.removeAttribute('aria-busy');
+        activeFinanceNavigationController = null;
+      } else {
+        updatedMain?.classList.remove('is-loading');
+        updatedMain?.removeAttribute('aria-busy');
+      }
     }
+  };
+
+  const downloadFinanceReport = async (link) => {
+    const response = await fetch(link.href, { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) throw new Error(`Finance export failed with status ${response.status}`);
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const filename = disposition.match(/filename\*?=(?:UTF-8''|\")?([^;\"]+)/i)?.[1]
+      || new URL(link.href).pathname.split('/').pop()
+      || 'finance-report';
+    const objectUrl = URL.createObjectURL(blob);
+    const downloadLink = document.createElement('a');
+    downloadLink.href = objectUrl;
+    downloadLink.download = decodeURIComponent(filename.replace(/\"/g, ''));
+    document.body.appendChild(downloadLink);
+    downloadLink.click();
+    downloadLink.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   };
 
   const initAdminPartialNavigation = () => {
@@ -1982,16 +2363,92 @@ document.addEventListener('DOMContentLoaded', () => {
     window.history.replaceState({ adminPage: true }, '', window.location.href);
     document.addEventListener('click', (event) => {
       const link = event.target.closest?.('a[href]');
+      if (link?.hasAttribute('data-admin-back')) {
+        if (event.defaultPrevented || event.button !== 0) return;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (adminNavigationDepth > 0) {
+          saveAdminScrollState();
+          window.history.back();
+        } else {
+          loadAdminPage(link.getAttribute('href'), { push: false });
+        }
+        return;
+      }
+      if (link?.closest('.finance-page')) {
+        const url = new URL(link.href, window.location.href);
+        if (url.origin === window.location.origin && url.pathname.startsWith('/admin/finance/export/')) {
+          event.preventDefault();
+          downloadFinanceReport(link).catch((error) => {
+            console.error('Unable to download finance report.', error);
+          });
+          return;
+        }
+      }
       if (!isAdminNavigationLink(event, link)) return;
       event.preventDefault();
       loadAdminPage(link.href);
     });
 
+    document.addEventListener('submit', (event) => {
+      const form = event.target.closest?.('form[data-finance-period-form]');
+      if (!form || event.defaultPrevented) return;
+      event.preventDefault();
+      const targetUrl = new URL(form.action || window.location.href, window.location.href);
+      targetUrl.search = new URLSearchParams(new FormData(form)).toString();
+      loadAdminPage(targetUrl.toString());
+    });
+
+    document.addEventListener('change', async (event) => {
+      const selector = event.target.closest?.('[data-admin-branch-selector]');
+      if (!selector) return;
+      const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+      const previousValue = selector.dataset.selectedValue ?? selector.defaultValue;
+      selector.disabled = true;
+      try {
+        const response = await fetch(selector.dataset.endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'X-CSRFToken': csrfToken,
+            'Accept': 'application/json',
+          },
+          credentials: 'same-origin',
+          body: new URLSearchParams({ branch_id: selector.value }),
+        });
+        if (!response.ok) throw new Error(`Branch selection failed with status ${response.status}`);
+        const payload = await response.json();
+        selector.dataset.selectedValue = payload.selected_branch_id ?? '';
+        await loadAdminPage(window.location.href, {
+          push: false,
+          focusMain: false,
+          preserveScroll: true,
+        });
+      } catch (error) {
+        console.error('Unable to update the admin branch context.', error);
+        selector.value = previousValue || '';
+      } finally {
+        selector.disabled = false;
+      }
+    });
+
     window.addEventListener('popstate', () => {
+      adminNavigationDepth = Math.max(0, adminNavigationDepth - 1);
       loadAdminPage(window.location.href, { push: false, focusMain: false });
     });
   };
   initAdminPartialNavigation();
+
+  if (window.location.pathname === '/admin/finance'
+    && !new URLSearchParams(window.location.search).has('section')) {
+    const financePage = getAdminMain()?.querySelector('.finance-page');
+    const activeSection = financePage?.querySelector('.finance-section-nav a.active');
+    const overviewLink = financePage?.querySelector('.finance-section-nav a[href*="section=overview"]');
+    if (overviewLink && activeSection?.textContent.trim() !== 'Overview') {
+      window.history.replaceState({ adminPage: true }, '', overviewLink.href);
+      loadAdminPage(overviewLink.href, { push: false, focusMain: false });
+    }
+  }
 
   if (isAdminPage) {
     document.querySelectorAll('.admin-main form[method="POST"], .admin-main form[method="post"]').forEach((form) => {
@@ -2044,6 +2501,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (totalLabel) totalLabel.textContent = formatCurrency(data.item.line_total);
     }
 
+    const cakeFields = cartItem?.querySelector('[data-cake-message-fields]');
+    if (cakeFields && Array.isArray(data.item?.cake_messages)) {
+      const existing = [...cakeFields.querySelectorAll('label')];
+      existing.slice(data.item.cake_messages.length).forEach(label => label.remove());
+      data.item.cake_messages.slice(existing.length).forEach((message, index) => {
+        const field = existing[0].cloneNode(true);
+        field.querySelector('[data-cake-message-label]').textContent = `Cake ${existing.length + index + 1} message`;
+        field.querySelector('input').value = message;
+        cakeFields.append(field);
+      });
+    }
+
     const lineCount = Number(data.line_count || 0);
     const totalQuantity = Number(data.count || 0);
 
@@ -2060,6 +2529,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const totalEl = document.querySelector('#cart-summary-total');
     const freeDeliveryNote = document.querySelector('#cart-free-delivery-note');
 
+    const couponRow = document.querySelector('#cart-summary-offer-row');
+    const couponValue = document.querySelector('#cart-summary-offer');
+    if (couponRow) couponRow.classList.toggle('hidden', !data.offer_saving);
+    if (couponValue) couponValue.textContent = `−${formatCurrency(data.offer_saving || 0)}`;
+    const offerMessage = document.querySelector('#cart-offer-message');
+    if (offerMessage) offerMessage.textContent = data.offer_message || '';
     if (productsEl) productsEl.textContent = lineCount;
     if (quantityEl) quantityEl.textContent = totalQuantity;
     if (planningQtyEl) planningQtyEl.textContent = totalQuantity;
@@ -2155,8 +2630,26 @@ document.addEventListener('DOMContentLoaded', () => {
   variantBtns.forEach(btn => {
     btn.addEventListener('click', () => {
       const group = btn.closest('.variant-group');
-      group.querySelectorAll('.variant-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
+      group.querySelectorAll('.variant-btn').forEach(option => {
+        const selected = option === btn;
+        option.classList.toggle('active', selected);
+        option.classList.toggle('btn-primary', selected);
+        option.classList.toggle('btn-outline', !selected);
+        option.setAttribute('aria-pressed', String(selected));
+      });
+      const soldOut = Number(btn.dataset.stock) <= 0;
+      const panel = document.getElementById('restock-panel');
+      if (panel) panel.hidden = !soldOut;
+      const restock = document.getElementById('restock-variant');
+      if (restock) restock.value = btn.dataset.variantId;
+      const login = document.getElementById('restock-login');
+      if (login) {
+        const loginUrl = new URL(login.href);
+        loginUrl.searchParams.set('next', location.pathname + '?size=' + btn.dataset.variantId);
+        login.href = loginUrl;
+      }
+      const purchase = document.querySelector('.product-purchase-form');
+      if (purchase) purchase.hidden = soldOut;
 
       const price = btn.dataset.price;
       const stock = btn.dataset.stock;
@@ -2187,8 +2680,31 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // Qty max
       const qtyInput = document.querySelector('.qty-input');
-      if (qtyInput) qtyInput.max = stock;
+      if (qtyInput) {
+        qtyInput.max = stock;
+        qtyInput.value = String(Math.max(1, Math.min(Number(stock), Number(qtyInput.value))));
+      }
     });
+  });
+
+  const selectedSize = new URLSearchParams(location.search).get('size');
+  const initialSize = Array.from(variantBtns).find(btn => btn.dataset.variantId === selectedSize) || variantBtns[0];
+  initialSize?.click();
+  const guests = document.getElementById('guest-count');
+  guests?.addEventListener('input', () => {
+    const count = guests.valueAsNumber;
+    const suggestion = document.getElementById('size-suggestion');
+    if (!Number.isInteger(count) || count < 1) {
+      suggestion.textContent = guests.value ? 'Enter a whole number of guests.' : '';
+      return;
+    }
+    const choice = Array.from(variantBtns)
+      .filter(btn => Number(btn.dataset.stock) > 0 && Number(btn.dataset.max) >= count)
+      .sort((a,b) => Number(a.dataset.max) - Number(b.dataset.max) || Number(a.dataset.price) - Number(b.dataset.price))[0];
+    suggestion.textContent = choice
+      ? choice.dataset.size + ' · ₹' + choice.dataset.price + ' · serves ' + choice.dataset.min + '–' + choice.dataset.max
+      : 'No in-stock size with a published serving estimate covers this guest count.';
+    choice?.click();
   });
 
   // ─── Coupon Validation ───────────────────────────
@@ -2371,6 +2887,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
+  if (document.getElementById('coupon_code')?.value) couponBtn?.click();
+
   loyaltyBtn?.addEventListener('click', previewLoyalty);
   document.querySelector('#checkout-loyalty-input')?.addEventListener('change', previewLoyalty);
 
@@ -2478,12 +2996,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const openMiniCart = () => {
     if (!miniCart) return;
     miniCart.classList.add('open');
+    document.body.classList.add('no-scroll');
     miniCart.setAttribute('aria-hidden', 'false');
   };
 
   const closeMiniCart = () => {
     if (!miniCart) return;
     miniCart.classList.remove('open');
+    document.body.classList.remove('no-scroll');
     miniCart.setAttribute('aria-hidden', 'true');
   };
 
@@ -2840,13 +3360,23 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       const exactLocation = getExactLocation();
       const subtotal = Number(checkoutServiceabilityButton.dataset.subtotal || checkoutTotalEl?.dataset.subtotal || 0);
+      const usingSavedAddress = !!(selectedAddressCard && !isNewAddressCard(selectedAddressCard));
       const payload = {
-        pincode: selectedAddressCard && !isNewAddressCard(selectedAddressCard)
+        pincode: usingSavedAddress
           ? selectedAddressCard.dataset.pincode || ''
           : addressInputs.pincode?.value || '',
         latitude: exactLocation?.latitude,
         longitude: exactLocation?.longitude,
         subtotal,
+        address_line1: usingSavedAddress
+          ? selectedAddressCard.dataset.addressLine1 || ''
+          : addressInputs.addressLine1?.value || '',
+        address_line2: usingSavedAddress
+          ? selectedAddressCard.dataset.addressLine2 || ''
+          : addressInputs.addressLine2?.value || '',
+        city: usingSavedAddress
+          ? selectedAddressCard.dataset.city || ''
+          : addressInputs.city?.value || '',
       };
       const originalLabel = checkoutServiceabilityButton.textContent;
       checkoutServiceabilityButton.disabled = true;
@@ -2860,8 +3390,12 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         const data = await response.json().catch(() => ({}));
         if (data.serviceable) {
-          if (checkoutTotalEl) checkoutTotalEl.dataset.deliveryCharge = String(data.delivery_fee || 0);
-          setServiceabilityStatus(data.message || 'Delivery is available.', 'ok');
+          if (checkoutTotalEl) {
+            checkoutTotalEl.dataset.deliveryCharge = String(data.delivery_fee || 0);
+            checkoutTotalEl.dataset.deliveryDistance = data.distance_km != null ? String(data.distance_km) : '';
+          }
+          const distanceLabel = data.distance_km != null ? ` (${Number(data.distance_km).toFixed(1)} km${data.zone ? ` · ${data.zone}` : ''})` : '';
+          setServiceabilityStatus((data.message || 'Delivery is available.') + distanceLabel, 'ok');
         } else {
           if (checkoutTotalEl) checkoutTotalEl.dataset.deliveryCharge = '0';
           setServiceabilityStatus(data.message || 'Delivery is unavailable here. Store pickup is still available.', 'blocked');
@@ -3334,9 +3868,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.querySelectorAll(`.variant-btn[data-variant-id="${variantId}"]`).forEach((button) => {
       button.dataset.stock = String(newStock);
-      button.disabled = newStock <= 0;
-      button.style.opacity = newStock <= 0 ? '0.5' : '';
-      button.style.cursor = newStock <= 0 ? 'not-allowed' : '';
+      button.disabled = false;
+      if (button.classList.contains('active')) button.click();
       if (button.classList.contains('active')) {
         const stockBadge = document.querySelector(`[data-product-stock-badge="${payload.product_id}"], .live-stock-badge`);
         if (stockBadge) {
@@ -3417,6 +3950,309 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   setupLiveRefresh();
 
+  // ─── Admin Orders page: toolbar search + date filter popover ─────────
+  // Delegated on `document` so the controls keep working after in-page
+  // SPA navigation (re-running the page's own scripts is blocked by CSP).
+  const initAdminOrdersControls = () => {
+    const getOrdersToolbar = () => document.querySelector('[data-orders-toolbar]');
+
+    const ordersNavigate = (url) => {
+      loadAdminPage(url, { push: true, focusMain: false, preserveScroll: true });
+    };
+
+    const adminOrdersIso = (date) => {
+      const y = date.getFullYear();
+      const m = String(date.getMonth() + 1).padStart(2, '0');
+      const d = String(date.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    };
+    const adminOrdersStartOfToday = () => {
+      const now = new Date();
+      now.setHours(0, 0, 0, 0);
+      return now;
+    };
+    const adminOrdersQuickRange = (key) => {
+      if (key === 'custom') return null;
+      const end = adminOrdersStartOfToday();
+      if (key === 'today') return [end, end];
+      if (key === 'yesterday') {
+        const start = new Date(end);
+        start.setDate(end.getDate() - 1);
+        return [start, end];
+      }
+      if (key === 'last7') {
+        const start = new Date(end);
+        start.setDate(end.getDate() - 6);
+        return [start, end];
+      }
+      if (key === 'this_month') {
+        return [new Date(end.getFullYear(), end.getMonth(), 1), end];
+      }
+      return null;
+    };
+
+    const setOrdersRangeInputs = (toolbar, from, to) => {
+      toolbar.querySelector('[data-orders-date-from]').value = from;
+      toolbar.querySelector('[data-orders-date-to]').value = to;
+    };
+    const setOrdersDateError = (toolbar, message) => {
+      const errorEl = toolbar.querySelector('[data-orders-date-error]');
+      errorEl.textContent = message;
+      errorEl.hidden = false;
+    };
+    const clearOrdersDateError = (toolbar) => {
+      toolbar.querySelector('[data-orders-date-error]').hidden = true;
+    };
+    const openOrdersPopover = (toolbar) => {
+      const toggle = toolbar.querySelector('[data-orders-date-toggle]');
+      const popover = toolbar.querySelector('[data-orders-date-popover]');
+      popover.toggleAttribute('hidden', false);
+      toggle.setAttribute('aria-expanded', 'true');
+      positionOrdersPopover(toggle, popover);
+    };
+    const closeOrdersPopover = (toolbar) => {
+      const toggle = toolbar.querySelector('[data-orders-date-toggle]');
+      const popover = toolbar.querySelector('[data-orders-date-popover]');
+      popover.toggleAttribute('hidden', true);
+      toggle.setAttribute('aria-expanded', 'false');
+      popover.removeAttribute('style');
+    };
+    const positionOrdersPopover = (toggle, popover) => {
+      if (!toggle || !popover || popover.hidden) return;
+      popover.removeAttribute('style');
+      const rect = toggle.getBoundingClientRect();
+      const popRect = popover.getBoundingClientRect();
+      const main = document.querySelector('#admin-main, .admin-main');
+      const container = main || document.body;
+      const contRect = container.getBoundingClientRect();
+      let top = rect.bottom + 8;
+      if (top + popRect.height + 16 > window.innerHeight) {
+        top = Math.max(8, rect.top - popRect.height - 8);
+      }
+      let left = rect.left;
+      if (left + popRect.width > contRect.right - 8) {
+        left = contRect.right - popRect.width - 8;
+      }
+      if (left < contRect.left + 8) left = contRect.left + 8;
+      popover.style.position = 'fixed';
+      popover.style.top = `${top}px`;
+      popover.style.left = `${left}px`;
+      popover.style.right = 'auto';
+      popover.style.zIndex = '40';
+    };
+    const applyOrdersDateRange = (toolbar, from, to) => {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('scope');
+      if (from) url.searchParams.set('from', from); else url.searchParams.delete('from');
+      if (to) url.searchParams.set('to', to); else url.searchParams.delete('to');
+      closeOrdersPopover(toolbar);
+      ordersNavigate(url.toString());
+    };
+
+    document.addEventListener('click', (event) => {
+      const toolbar = getOrdersToolbar();
+      if (!toolbar) return;
+
+      const target = event.target.closest?.('[data-orders-date-toggle], [data-orders-date-clear], .orders-date-chip, .admin-orders-filters a[href]');
+      if (!target) {
+        const popover = toolbar.querySelector('[data-orders-date-popover]');
+        if (!popover.hidden && !toolbar.contains(event.target)) closeOrdersPopover(toolbar);
+        return;
+      }
+
+      if (target.hasAttribute('data-orders-date-toggle')) {
+        event.preventDefault();
+        const popover = toolbar.querySelector('[data-orders-date-popover]');
+        if (popover.hidden) openOrdersPopover(toolbar); else closeOrdersPopover(toolbar);
+        return;
+      }
+
+      if (target.hasAttribute('data-orders-date-clear')) {
+        event.preventDefault();
+        clearOrdersDateError(toolbar);
+        setOrdersRangeInputs(toolbar, '', '');
+        applyOrdersDateRange(toolbar, '', '');
+        return;
+      }
+
+      if (target.classList.contains('orders-date-chip')) {
+        event.preventDefault();
+        clearOrdersDateError(toolbar);
+        const range = adminOrdersQuickRange(target.dataset.quick);
+        if (!range) {
+          setOrdersRangeInputs(toolbar, '', '');
+          toolbar.querySelector('[data-orders-date-from]').focus();
+          return;
+        }
+        setOrdersRangeInputs(toolbar, adminOrdersIso(range[0]), adminOrdersIso(range[1]));
+        return;
+      }
+
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (target.target === '_blank' || target.hasAttribute('download')) return;
+      event.preventDefault();
+      ordersNavigate(target.getAttribute('href'));
+    });
+
+    document.addEventListener('submit', (event) => {
+      const toolbar = getOrdersToolbar();
+      if (!toolbar) return;
+      const form = event.target.closest?.('form[data-orders-date-form], form[data-orders-search-form]');
+      if (!form || event.defaultPrevented) return;
+      event.preventDefault();
+      if (form.hasAttribute('data-orders-date-form')) {
+        const from = form.elements.from.value;
+        const to = form.elements.to.value;
+        clearOrdersDateError(toolbar);
+        if (!from || !to) {
+          setOrdersDateError(toolbar, 'Choose both a start and end date.');
+          return;
+        }
+        if (from > to) {
+          setOrdersDateError(toolbar, 'From date must be on or before To date.');
+          return;
+        }
+        applyOrdersDateRange(toolbar, from, to);
+        return;
+      }
+
+      const query = form.elements.q.value.trim();
+      const url = new URL(window.location.href);
+      if (query) url.searchParams.set('q', query); else url.searchParams.delete('q');
+      ordersNavigate(url.toString());
+    }, true);
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const toolbar = getOrdersToolbar();
+      if (!toolbar) return;
+      const popover = toolbar.querySelector('[data-orders-date-popover]');
+      if (popover.hidden) return;
+      closeOrdersPopover(toolbar);
+      toolbar.querySelector('[data-orders-date-toggle]').focus();
+    });
+
+    window.addEventListener('resize', () => {
+      const toolbar = getOrdersToolbar();
+      if (!toolbar) return;
+      const popover = toolbar.querySelector('[data-orders-date-popover]');
+      const toggle = toolbar.querySelector('[data-orders-date-toggle]');
+      if (!popover.hidden && toggle) positionOrdersPopover(toggle, popover);
+    });
+    window.addEventListener('scroll', () => {
+      const toolbar = getOrdersToolbar();
+      if (!toolbar) return;
+      const popover = toolbar.querySelector('[data-orders-date-popover]');
+      const toggle = toolbar.querySelector('[data-orders-date-toggle]');
+      if (!popover.hidden && toggle) positionOrdersPopover(toggle, popover);
+    }, true);
+  };
+  initAdminOrdersControls();
+
+  // ─── Admin Analytics: custom date filter popover + SPA navigation ──────
+  // Delegated on `document` so the controls keep working after in-page SPA
+  // navigation. Quick filters are plain <a> links and are handled by the
+  // existing admin navigation delegation; this module owns only the Date
+  // popover, inline validation, and the live socket refresh.
+  const initAdminAnalyticsControls = () => {
+    const getAnalyticsFilter = () => document.querySelector('[data-analytics-custom-filter]');
+    const getAnalyticsPopover = () => document.querySelector('[data-analytics-custom-popover]');
+    const getAnalyticsToggle = () => document.querySelector('[data-analytics-custom-toggle]');
+
+    const closeAnalyticsPopover = () => {
+      const popover = getAnalyticsPopover();
+      if (!popover) return;
+      popover.toggleAttribute('hidden', true);
+      getAnalyticsToggle()?.setAttribute('aria-expanded', 'false');
+    };
+
+    const applyAnalyticsParams = (params) => {
+      const url = new URL(window.location.href);
+      ['period', 'from', 'to', 'start_date', 'end_date', 'granularity'].forEach((key) => {
+        url.searchParams.delete(key);
+      });
+      params.forEach((value, key) => url.searchParams.set(key, value));
+      closeAnalyticsPopover();
+      loadAdminPage(url.toString(), { push: true, focusMain: false, preserveScroll: true });
+    };
+
+    document.addEventListener('click', (event) => {
+      const filter = getAnalyticsFilter();
+      if (!filter) return;
+
+      const toggleClicked = event.target.closest?.('[data-analytics-custom-toggle]');
+      if (toggleClicked) {
+        event.preventDefault();
+        const popover = getAnalyticsPopover();
+        const opening = popover.hidden;
+        popover.toggleAttribute('hidden', !opening);
+        getAnalyticsToggle()?.setAttribute('aria-expanded', String(opening));
+        return;
+      }
+
+      const clearClicked = event.target.closest?.('[data-analytics-clear]');
+      if (clearClicked) {
+        event.preventDefault();
+        applyAnalyticsParams(new URLSearchParams());
+        return;
+      }
+
+      if (!filter.contains(event.target)) closeAnalyticsPopover();
+    });
+
+    document.addEventListener('submit', (event) => {
+      const form = event.target.closest?.('form[data-analytics-custom-form]');
+      if (!form || event.defaultPrevented) return;
+      event.preventDefault();
+      const errorEl = document.querySelector('[data-analytics-date-error]');
+      const from = form.elements.from.value;
+      const to = form.elements.to.value;
+      if (errorEl) {
+        errorEl.hidden = true;
+        errorEl.textContent = '';
+      }
+      if (!from || !to) {
+        if (errorEl) {
+          errorEl.textContent = 'Choose both a start and end date.';
+          errorEl.hidden = false;
+        }
+        return;
+      }
+      if (from > to) {
+        if (errorEl) {
+          errorEl.textContent = 'From date must be on or before To date.';
+          errorEl.hidden = false;
+        }
+        return;
+      }
+      const params = new URLSearchParams();
+      params.set('from', from);
+      params.set('to', to);
+      applyAnalyticsParams(params);
+    }, true);
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const popover = getAnalyticsPopover();
+      if (!popover || popover.hidden) return;
+      closeAnalyticsPopover();
+      getAnalyticsToggle()?.focus();
+    });
+
+    const socket = window.sweetCrumbsSocket;
+    if (socket) {
+      const refreshAnalytics = () => {
+        if (!document.querySelector('[data-analytics-data-area]')) return;
+        loadAdminPage(window.location.href, { push: false, focusMain: false });
+      };
+      socket.off('new_order', refreshAnalytics);
+      socket.off('order_status_updated', refreshAnalytics);
+      socket.on('new_order', refreshAnalytics);
+      socket.on('order_status_updated', refreshAnalytics);
+    }
+  };
+
   const initRealtimeSocket = () => {
     const portal = document.body.dataset.pageRole;
     if (!window.io || !['customer', 'admin', 'delivery'].includes(portal)) return;
@@ -3474,6 +4310,7 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   initRealtimeSocket();
+  initAdminAnalyticsControls();
 
 });
 
@@ -3563,9 +4400,183 @@ function initCharts() {
       }
     });
   }
+
+  // ── Analytics Revenue Trend ────────────────────────────
+  const analyticsCtx = document.querySelector('#analyticsRevenueChart');
+  if (analyticsCtx && window.Chart) {
+    const area = document.querySelector('[data-analytics-data-area]');
+    let points = [];
+    if (area?.dataset.analyticsPayload) {
+      try {
+        points = JSON.parse(area.dataset.analyticsPayload)?.revenue_trend || [];
+      } catch (err) { console.warn('analytics payload unparsable', err); }
+    }
+    const labels = points.map((point) => point.label);
+    const values = points.map((point) => point.revenue ?? 0);
+
+    new Chart(analyticsCtx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [{
+          label: 'Revenue (₹)',
+          data: values,
+          borderColor: '#C8873A',
+          backgroundColor: 'rgba(200,135,58,0.1)',
+          borderWidth: 2.5,
+          fill: true,
+          tension: 0.4,
+          pointBackgroundColor: '#C8873A',
+          pointRadius: 4
+        }]
+      },
+      options: {
+        responsive: true,
+        plugins: {
+          legend: { display: false },
+          tooltip: { backgroundColor: '#2C2418', titleColor: '#FDF6EC', bodyColor: '#FDF6EC' }
+        },
+        scales: {
+          x: { grid: { color: 'rgba(92,61,46,0.06)' }, ticks: { color: '#7A6A5A', font: { family: 'DM Sans' } } },
+          y:  { grid: { color: 'rgba(92,61,46,0.06)' }, ticks: { color: '#7A6A5A', font: { family: 'DM Sans' }, callback: v => '₹'+v } }
+        }
+      }
+    });
+  }
 }
 
 // ─── Format currency ──────────────────────────────
 function formatINR(amount) {
   return '₹' + parseFloat(amount).toLocaleString('en-IN', { minimumFractionDigits: 2 });
 }
+
+// ─── Dashboard chart expansion modals ────────────────
+function initDashboardChartModals() {
+  const page = document.querySelector('.admin-dashboard');
+  if (!page || !window.Chart) return;
+
+  const chartInstances = {};
+  const destroyChart = (key) => {
+    if (chartInstances[key]) {
+      chartInstances[key].destroy();
+      delete chartInstances[key];
+    }
+  };
+  const createChartInCanvas = (canvas, type) => {
+    if (!canvas) return null;
+    destroyChart(type);
+    const labels = JSON.parse(canvas.dataset.labels || '[]');
+    const options = {
+      type: 'line',
+      data: { labels, datasets: [] },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { labels: { font: { family: 'DM Sans', size: 12 }, color: '#7A6A5A' } },
+          tooltip: { backgroundColor: '#2C2418', titleColor: '#FDF6EC', bodyColor: '#FDF6EC' }
+        },
+        scales: {
+          x: { grid: { color: 'rgba(92,61,46,0.06)' }, ticks: { color: '#7A6A5A', font: { family: 'DM Sans' } } },
+          y: { grid: { color: 'rgba(92,61,46,0.06)' }, ticks: { color: '#7A6A5A', font: { family: 'DM Sans' }, callback: v => (type === 'revenue' ? '₹' + v : v) } }
+        }
+      }
+    };
+    if (type === 'revenue') {
+      const revenues = JSON.parse(canvas.dataset.revenues || '[]');
+      options.type = 'line';
+      options.data.datasets = [{
+        label: 'Revenue (₹)',
+        data: revenues,
+        borderColor: '#C8873A',
+        backgroundColor: 'rgba(200,135,58,0.1)',
+        borderWidth: 2.5,
+        fill: true,
+        tension: 0.4,
+        pointBackgroundColor: '#C8873A',
+        pointRadius: 4
+      }];
+      if (canvas.id === 'revenueChartExpanded') {
+        options.options.scales.y.ticks.callback = v => '₹' + v;
+      }
+    } else if (type === 'orders') {
+      const orders = JSON.parse(canvas.dataset.orders || '[]');
+      options.type = 'bar';
+      options.data.datasets = [{
+        label: 'Orders',
+        data: orders,
+        backgroundColor: 'rgba(122,158,126,0.85)',
+        borderRadius: 10,
+        borderSkipped: false
+      }];
+      options.options.scales.y.beginAtZero = true;
+      options.options.scales.y.ticks.precision = 0;
+    }
+    const chart = new Chart(canvas, options);
+    chartInstances[type] = chart;
+    return chart;
+  };
+
+  const body = document.body;
+  const closeModal = (modal) => {
+    if (!modal) return;
+    modal.classList.remove('is-open');
+    const type = modal.dataset.chartType;
+    if (type) destroyChart(type);
+    body.classList.remove('no-scroll');
+    const focusCard = modal._trigger;
+    if (focusCard) focusCard.focus();
+    delete modal._trigger;
+  };
+
+  page.addEventListener('click', (e) => {
+    const card = e.target.closest('.dashboard-expandable-card');
+    if (card) {
+      const targetId = card.dataset.expandTarget;
+      const modal = document.getElementById(targetId);
+      if (!modal) return;
+      e.preventDefault();
+      modal._trigger = card;
+      let chartType = null;
+      if (targetId === 'dashboard-revenue-modal') chartType = 'revenue';
+      if (targetId === 'dashboard-orders-modal') chartType = 'orders';
+      if (targetId === 'dashboard-top-products-modal') chartType = null;
+      modal.dataset.chartType = chartType;
+      modal.classList.add('is-open');
+      body.classList.add('no-scroll');
+      if (chartType === 'revenue') {
+        createChartInCanvas(document.getElementById('revenueChartExpanded'), 'revenue');
+      } else if (chartType === 'orders') {
+        createChartInCanvas(document.getElementById('ordersChartExpanded'), 'orders');
+      }
+      modal.focus();
+      return;
+    }
+    const closeEl = e.target.closest('[data-modal-close]');
+    if (closeEl) {
+      const modal = closeEl.closest('.dashboard-modal');
+      if (modal) { e.preventDefault(); closeModal(modal); }
+      return;
+    }
+  });
+
+  page.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      const card = e.target.closest('.dashboard-expandable-card');
+      if (card) {
+        e.preventDefault();
+        card.click();
+      }
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const open = document.querySelector('.dashboard-modal.is-open');
+      if (open) { e.preventDefault(); closeModal(open); }
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', initDashboardChartModals);
+document.addEventListener('sweetcrumbs:admin-page-loaded', initDashboardChartModals);

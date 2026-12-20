@@ -65,7 +65,7 @@
           {% endfor %}
         </span>
         <span style="font-weight:600;color:var(--brown)">{{ avg }}</span>
-        <span class="text-muted text-sm">({{ reviews|length }} reviews)</span>
+        <span class="text-muted text-sm">({{ product.review_count }} reviews)</span>
       </div>
 
       <!-- Price -->
@@ -89,19 +89,27 @@
       {% endif %}
 
       <!-- Variants -->
-      {% set variants = product.variants.all() %}
+      {% set guide = variants|selectattr('servings_max')|list %}
+      {% if guide or (product.category and 'cake' in product.category.name|lower) %}
+      <div class="form-group">
+        <label class="form-label" for="guest-count">How many guests?</label>
+        {% if guide %}
+        <input id="guest-count" class="form-control" type="number" min="1" step="1" placeholder="Enter guest count">
+        <p id="size-suggestion" role="status"></p>
+        {% else %}<p>Serving estimates are available from the bakery. <a href="tel:{{ store_details.phone_tel }}">Ask about this cake</a></p>{% endif %}
+      </div>{% endif %}
       {% if variants %}
       <div class="form-group">
         <label class="form-label">Select Size / Variant</label>
         <div class="variant-group flex flex-wrap gap-2">
           {% for v in variants %}
+          {% set size_price = v.current_price %}
           <button type="button" class="variant-btn btn {% if loop.first %}btn-primary active{% else %}btn-outline{% endif %}"
                   data-variant-id="{{ v.id }}"
-                  data-price="{{ v.price }}"
-                  data-stock="{{ v.stock }}"
-                  {% if v.stock == 0 %}disabled style="opacity:0.5;cursor:not-allowed"{% endif %}>
+                  data-price="{{ size_price }}" data-size="{{ v.name }}" data-min="{{ v.servings_min or 0 }}" data-max="{{ v.servings_max or 0 }}"
+                  data-stock="{{ v.stock }}">
             {{ v.name }}<br>
-            <small style="font-size:0.78rem;font-weight:600">₹{{ v.price|int }}</small>
+            <small style="font-size:0.78rem;font-weight:600">₹{{ "%g"|format(size_price) }}</small>
             {% if v.stock == 0 %}<small style="color:var(--dusty-rose)"> (sold out)</small>{% endif %}
           </button>
           {% endfor %}
@@ -109,9 +117,18 @@
       </div>
       {% endif %}
 
+      {% if variants %}
+      <div id="restock-panel" {% if variants[0].stock > 0 %}hidden{% endif %}>
+        {% if current_user.is_authenticated %}
+        <form method="post" action="{{ url_for('customer.request_restock', product_id=product.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" id="restock-variant" name="variant_id" value="{{ variants[0].id }}">
+          <button class="btn btn-outline">Notify me when available</button>
+        </form>{% else %}<a class="btn btn-outline" id="restock-login" href="{{ url_for('auth.login', next=url_for('customer.product_detail', product_id=product.id, size=variants[0].id)) }}">Sign in to get a restock alert</a>{% endif %}
+      </div>{% endif %}
       <!-- Add to Cart Form -->
-      {% if product.stock_status != 'out_of_stock' %}
-      <form method="POST" action="{{ url_for('customer.add_to_cart') }}">
+      {% if variants %}
+      <form method="POST" action="{{ url_for('customer.add_to_cart') }}" class="product-purchase-form" {% if variants[0].stock <= 0 %}hidden{% endif %}>
         <input type="hidden" name="product_id" value="{{ product.id }}">
         <input type="hidden" id="variant_id" name="variant_id"
                value="{{ variants[0].id if variants else '' }}">
@@ -163,7 +180,7 @@
     <div class="flex gap-0" style="border-bottom:2px solid var(--border);margin-bottom:2rem">
       {% for tab in ['Ingredients', 'Preparation', 'Reviews'] %}
       <button class="tab-btn" data-tab="{{ tab|lower }}" style="padding:0.75rem 1.5rem;background:none;border:none;cursor:pointer;font-family:var(--font-body);font-size:0.95rem;font-weight:500;color:var(--text-muted);border-bottom:2px solid transparent;margin-bottom:-2px;transition:all 0.2s">
-        {{ tab }}{% if tab == 'Reviews' %} ({{ reviews|length }}){% endif %}
+        {{ tab }}{% if tab == 'Reviews' %} ({{ product.review_count }}){% endif %}
       </button>
       {% endfor %}
     </div>
@@ -227,6 +244,44 @@
     </div>
 
     <div id="tab-reviews" class="tab-content" style="display:none">
+      <nav class="flex gap-2 mb-3" aria-label="Review filters">
+        <a class="btn btn-sm {{ 'btn-outline' if photos_only else 'btn-primary' }}" {% if not photos_only %}aria-current="true"{% endif %} href="{{ url_for('customer.product_detail', product_id=product.id, _anchor='tab-reviews') }}">All reviews</a>
+        <a class="btn btn-sm {{ 'btn-primary' if photos_only else 'btn-outline' }}" {% if photos_only %}aria-current="true"{% endif %} href="{{ url_for('customer.product_detail', product_id=product.id, photos=1, _anchor='tab-reviews') }}">With photos</a>
+      </nav>
+      {% set photo_reviews = reviews|selectattr('photo_url')|list %}
+      {% if photo_reviews %}
+      <section class="review-gallery mb-3" aria-label="Photos from customers">
+        <h3 class="mb-2">Photos from customers</h3>
+        <div class="review-thumbnails">
+          {% for review in photo_reviews %}
+          <a href="{{ review.photo_url }}" data-review-photo="{{ loop.index0 }}">
+            <img src="{{ review.photo_url }}" loading="lazy" decoding="async" alt="{{ product.name }} ordered in {{ review.photo_ordered_size }}">
+            <span>{{ review.photo_ordered_size }}</span>
+          </a>
+          {% endfor %}
+        </div>
+        <dialog class="review-photo-dialog" id="review-photo-dialog" aria-labelledby="review-photo-title">
+          <div class="review-photo-toolbar">
+            <h3 id="review-photo-title">Customer photos</h3>
+            <form method="dialog"><button class="btn btn-outline btn-sm" aria-label="Close customer photos">Close</button></form>
+          </div>
+          <div class="review-photo-slides" tabindex="0" aria-label="Customer photos. Swipe or use the arrow keys to browse.">
+            {% for review in photo_reviews %}
+            <figure>
+              <img src="{{ review.photo_url }}" loading="lazy" decoding="async" alt="{{ product.name }} ordered in {{ review.photo_ordered_size }}">
+              <figcaption>Size ordered · {{ review.photo_ordered_size }}</figcaption>
+            </figure>
+            {% endfor %}
+          </div>
+          {% if photo_reviews|length > 1 %}
+          <div class="review-photo-controls">
+            <button class="btn btn-outline btn-sm" type="button" data-photo-direction="-1">Previous photo</button>
+            <button class="btn btn-outline btn-sm" type="button" data-photo-direction="1">Next photo</button>
+          </div>
+          {% endif %}
+        </dialog>
+      </section>
+      {% endif %}
       {% if reviews %}
       <div style="display:flex;flex-direction:column;gap:1.5rem;max-width:700px">
         {% for review in reviews %}
@@ -237,6 +292,12 @@
           </div>
           <div class="stars mb-1">{% for i in range(review.rating) %}★{% endfor %}{% for i in range(5 - review.rating) %}☆{% endfor %}</div>
           {% if review.comment %}<p style="font-size:0.875rem;color:var(--text-muted)">{{ review.comment }}</p>{% endif %}
+          {% if review.photo_url %}
+          <figure class="mt-2">
+            <a href="{{ review.photo_url }}" data-review-photo="{{ photo_reviews.index(review) }}"><img src="{{ review.photo_url }}" loading="lazy" decoding="async" alt="Customer photo of {{ product.name }} in {{ review.photo_ordered_size }}" style="display:block;width:auto;max-width:100%;height:auto;max-height:17rem;border-radius:var(--radius-md)"></a>
+            <figcaption class="text-sm text-muted mt-1">Size ordered · {{ review.photo_ordered_size }}</figcaption>
+          </figure>
+          {% endif %}
           {% if review.admin_reply %}
           <div style="margin-top:0.85rem;padding:0.85rem;background:#fff;border-radius:var(--radius-md);border-left:3px solid var(--sage)">
             <div style="font-size:0.75rem;font-weight:600;color:var(--brown);margin-bottom:0.25rem">Reply from {{ bakery_name }}</div>
@@ -247,14 +308,15 @@
         {% endfor %}
       </div>
       {% else %}
-      <p class="text-muted">No reviews yet. Be the first!</p>
+      <p class="text-muted">{{ 'No reviews with photos yet.' if photos_only else 'No reviews yet. Be the first!' }}</p>
       {% endif %}
 
       {% if current_user.is_authenticated and current_user.role == 'customer' and can_review_product %}
       <div class="card mt-3" style="max-width:500px">
         <div class="card-header">Write a Review</div>
         <div class="card-body">
-          <form method="POST" action="{{ url_for('customer.add_review') }}">
+          <form method="POST" enctype="multipart/form-data" action="{{ url_for('customer.add_review') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="product_id" value="{{ product.id }}">
             <div class="form-group">
               <label class="form-label">Your Rating</label>
@@ -269,6 +331,19 @@
               <label class="form-label">Your Comment (optional)</label>
               <textarea class="form-control" name="comment" placeholder="Share your experience…">{{ current_review.comment if current_review and current_review.comment else '' }}</textarea>
             </div>
+            {% if review_sizes %}
+            <label class="form-group"><span class="form-label">Add a public photo</span><input class="form-control" type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>
+            <label class="form-group">
+              <span class="form-label">Purchased size shown in the photo</span>
+              <select name="photo_order_item_id" class="form-control">
+                <option value="">Choose the size</option>
+                {% for purchase in review_sizes %}<option value="{{ purchase.id }}">{{ purchase.ordered_size }}</option>{% endfor %}
+              </select>
+            </label>
+            {% endif %}
+            {% if current_review and current_review.photo_url %}
+            <label class="form-group"><input type="checkbox" name="remove_photo" value="1"> Remove current photo</label>
+            {% endif %}
             <button type="submit" class="btn btn-primary">{{ 'Update Review' if current_review else 'Submit Review' }}</button>
           </form>
         </div>
@@ -330,7 +405,7 @@ tabBtns.forEach(btn => {
     document.querySelector('#tab-'+btn.dataset.tab).style.display='block';
   });
 });
-const requestedTab = window.location.hash.replace('#tab-', '');
+const requestedTab = window.location.hash.replace('#tab-', '') || (new URLSearchParams(window.location.search).get('photos') === '1' ? 'reviews' : '');
 const initialTab = Array.from(tabBtns).find(btn => btn.dataset.tab === requestedTab) || tabBtns[0];
 initialTab?.click();
 </script>

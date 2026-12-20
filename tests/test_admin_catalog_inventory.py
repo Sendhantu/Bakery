@@ -11,6 +11,55 @@ def sign_in(test_client, email="admin@bakery.com", password="Admin@bakery"):
     )
 
 
+def test_products_page_renders_real_product_detail_popup(admin_client):
+    sign_in(admin_client, "admin@bakery.com", "Admin@bakery")
+    with admin_client.application.app_context():
+        category = Category(name="Product Detail Category", icon="box")
+        product = Product(
+            name="Product Detail Test Cake",
+            description="A description from the saved product record.",
+            ingredients="Flour, sugar, cocoa",
+            special_ingredient="Single-origin cocoa",
+            preparation="Bake for 30 minutes.",
+            base_price=Decimal("425.00"),
+            category=category,
+            is_active=True,
+            is_eggless=True,
+            shelf_life_hours=36,
+        )
+        variant = ProductVariant(
+            product=product,
+            name="500 g",
+            price=Decimal("425.00"),
+            stock=7,
+            sku="DETAIL-500",
+        )
+        db.session.add_all([category, product, variant])
+        db.session.commit()
+        category_id = category.id
+
+    response = admin_client.get("/admin/products?q=Product+Detail+Test")
+    assert response.status_code == 200
+    assert b"product-detail-dialog" in response.data
+    assert b"data-open-product-details=\"product-details-" in response.data
+    assert b"Product Detail Test Cake" in response.data
+    assert b"A description from the saved product record." in response.data
+    assert b"Single-origin cocoa" in response.data
+    assert b"Bake for 30 minutes." in response.data
+    assert b"DETAIL-500" in response.data
+    assert b"7" in response.data
+    assert b"Eggless" in response.data
+    assert b"data-export-products" in response.data
+    assert b"data-select-all-products" in response.data
+    assert b"Ingredients &amp; Allergens" in response.data
+
+    filtered = admin_client.get(f"/admin/products?category={category_id}&sort=stock")
+    assert filtered.status_code == 200
+    assert b"Product Detail Test Cake" in filtered.data
+    assert b"data-category=\"Product Detail Category\"" in filtered.data
+    assert b"Stock (low first)" in filtered.data
+
+
 def test_product_pause_resume_and_delete_actions_render_for_inactive_products(app_factory):
     app = app_factory("admin")
     client = app.test_client()

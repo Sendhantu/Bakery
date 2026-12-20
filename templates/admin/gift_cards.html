@@ -39,9 +39,23 @@
         <button class="btn btn-primary btn-block" type="submit">Issue</button>
       </div>
     </form>
+    <button type="button" class="btn btn-outline btn-sm" data-open-gift-card-preview>Preview Gift Card</button>
     <p class="text-sm text-muted mt-2">Issuance records a gift-card-liability transaction, not sales revenue. Revenue is recognized when the card is redeemed against an order.</p>
   </div>
 </div>
+
+<dialog class="gift-card-preview-dialog" data-gift-card-preview-dialog aria-labelledby="gift-card-preview-title">
+  <div class="gift-card-preview-header">
+    <h2 id="gift-card-preview-title">Gift Card Preview</h2>
+    <button type="button" class="btn btn-ghost btn-sm" data-close-gift-card-preview aria-label="Close preview">Close</button>
+  </div>
+  <div class="gift-card-preview" aria-live="polite">
+    <span>SweetCrumbs</span>
+    <strong data-gift-preview-amount>₹0.00</strong>
+    <span data-gift-preview-recipient>Gift card recipient</span>
+    <p data-gift-preview-message>A little something sweet.</p>
+  </div>
+</dialog>
 
 <div class="card">
   <div class="card-header">Issued Cards</div>

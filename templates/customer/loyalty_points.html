@@ -1,0 +1,135 @@
+{% extends 'base.html' %}
+{% block title %}Loyalty Points — {{ bakery_name }}{% endblock %}
+{% block content %}
+<div class="page-wrap"><div class="container" style="max-width:960px">
+  <h1 class="section-title mb-1">⭐ My Loyalty Rewards</h1>
+  <p class="section-subtitle">Earn points with every order and redeem them for rewards.</p>
+
+  <div class="loyalty-summary-grid">
+    <div class="stat-card loyalty-summary-card green">
+      <div class="stat-value">{{ available_points }}</div>
+      <div class="stat-label">Available Points</div>
+    </div>
+    <div class="stat-card loyalty-summary-card brown">
+      <div class="stat-value">{{ tier }}</div>
+      <div class="stat-label">Rewards Tier</div>
+    </div>
+    <div class="stat-card loyalty-summary-card orange">
+      <div class="stat-value">₹{{ redemption_value }}</div>
+      <div class="stat-label">Redemption Value</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:2rem">
+    <div class="card-header">Redeem Your Points</div>
+    <div class="card-body">
+      <p class="text-muted text-sm" style="margin-bottom:1.25rem">
+        Redeem in multiples of {{ rules.LOYALTY_REDEEM_PER }} points — every
+        {{ rules.LOYALTY_REDEEM_PER }} points is worth ₹{{ rules.LOYALTY_REDEEM_RATE }}.
+      </p>
+      {% if rewards %}
+      <div class="reward-grid">
+        {% for reward in rewards %}
+        <div class="reward-card{% if not reward.eligible %} reward-card--locked{% endif %}">
+          <div class="reward-card-value">{{ reward.label }}</div>
+          <div class="reward-card-points">{{ reward.points }} points</div>
+          {% if reward.eligible %}
+          <form method="POST" action="{{ url_for('customer.redeem_loyalty_reward') }}" data-redeem-form>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="redeem_token" value="{{ redeem_token }}">
+            <input type="hidden" name="points" value="{{ reward.points }}">
+            <button type="submit" class="btn btn-caramel btn-sm" data-redeem-button>Redeem</button>
+          </form>
+          {% else %}
+          <button type="button" class="btn btn-outline btn-sm" disabled>Need {{ reward.points - available_points }} more</button>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="text-muted">No rewards are available right now.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">Loyalty Transaction History</div>
+    <div class="card-body" style="padding:0">
+      {% if history %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Description</th>
+              <th>Order</th>
+              <th style="text-align:right">Earned</th>
+              <th style="text-align:right">Redeemed</th>
+              <th style="text-align:right">Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in history %}
+            <tr>
+              <td>{{ row.created_at.strftime('%d %b %Y') if row.created_at else '—' }}</td>
+              <td>{{ row.description }}</td>
+              <td>
+                {% if row.order_id %}
+                <a href="{{ url_for('customer.order_detail', order_id=row.order_id) }}">#{{ row.order_id }}</a>
+                {% else %}—{% endif %}
+              </td>
+              <td style="text-align:right;color:var(--sage)">{% if row.earned %}+{{ row.earned }}{% else %}—{% endif %}</td>
+              <td style="text-align:right;color:var(--dusty-rose)">{% if row.redeemed %}−{{ row.redeemed }}{% else %}—{% endif %}</td>
+              <td style="text-align:right"><strong>{{ row.balance }}</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="text-muted" style="padding:1.5rem">No loyalty transactions yet. Place and receive a paid order to start earning points.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:2rem">
+    <div class="card-header">How to Earn Points</div>
+    <div class="card-body">
+      <ul class="loyalty-rules">
+        <li class="loyalty-rule">
+          <span class="loyalty-rule-icon">✓</span>
+          <span>Earn <strong>{{ rules.LOYALTY_EARN_RATE }} point{% if rules.LOYALTY_EARN_RATE != 1 %}s{% endif %}</strong> for every <strong>₹{{ rules.LOYALTY_EARN_PER }}</strong> of order value.</span>
+        </li>
+        <li class="loyalty-rule">
+          <span class="loyalty-rule-icon">✓</span>
+          <span>Points are credited only after an order is <strong>paid</strong> and <strong>delivered</strong>.</span>
+        </li>
+        <li class="loyalty-rule">
+          <span class="loyalty-rule-icon">✕</span>
+          <span>Cancelled, refunded and unpaid orders do <strong>not</strong> earn points, and each order is credited only once.</span>
+        </li>
+        <li class="loyalty-rule">
+          <span class="loyalty-rule-icon">–</span>
+          <span>Points stay valid for <strong>{{ rules.LOYALTY_EXPIRY_DAYS }} days</strong> from the date they are earned.</span>
+        </li>
+      </ul>
+    </div>
+  </div>
+</div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+document.querySelectorAll('[data-redeem-form]').forEach(function (form) {
+  form.addEventListener('submit', function (event) {
+    var button = form.querySelector('[data-redeem-button]');
+    if (button && button.disabled) { event.preventDefault(); return; }
+    var points = form.querySelector('input[name="points"]').value;
+    if (!window.confirm('Redeem ' + points + ' loyalty points for this reward?')) {
+      event.preventDefault();
+      return;
+    }
+    if (button) { button.disabled = true; button.textContent = 'Redeeming…'; }
+  });
+});
+</script>
+{% endblock %}

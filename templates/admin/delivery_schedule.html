@@ -1,0 +1,218 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Schedule — Admin{% endblock %}
+{% block content %}
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Delivery Schedule</h1>
+      <p class="section-subtitle" style="margin-bottom:0">Manage delivery time slots, capacity, weekly availability and closed dates for {{ branch_scope_label }}.</p>
+    </div>
+    <div class="flex gap-2 flex-wrap">
+      <a href="{{ url_for('admin.delivery_pricing', branch_id=selected_branch_id) }}" class="btn btn-outline">Delivery Pricing</a>
+      <a href="{{ url_for('admin.delivery_settings', branch_id=selected_branch_id) }}" class="btn btn-ghost">Delivery Settings</a>
+    </div>
+  </div>
+</section>
+
+{% if branches|length > 1 %}
+<div class="card mb-4">
+  <div class="card-body">
+    <form method="GET" action="{{ url_for('admin.delivery_schedule') }}" class="form-row">
+      <div class="form-group">
+        <label class="form-label">Branch</label>
+        <select class="form-control" name="branch_id" onchange="this.form.submit()">
+          {% for branch in branches %}
+          <option value="{{ branch.id }}" {% if selected_branch_id == branch.id %}selected{% endif %}>{{ branch.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+<div class="card mb-4">
+  <div class="card-header">Add Delivery Slot</div>
+  <div class="card-body">
+    <form method="POST" action="{{ url_for('admin.delivery_schedule') }}" class="form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="add_slot">
+      <input type="hidden" name="branch_id" value="{{ selected_branch_id or '' }}">
+      <div class="form-group">
+        <label class="form-label">Slot Name</label>
+        <input class="form-control" type="text" name="name" placeholder="e.g. Morning" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Start Time</label>
+        <input class="form-control" type="time" name="start_time" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label">End Time</label>
+        <input class="form-control" type="time" name="end_time" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Max Orders (0 = unlimited)</label>
+        <input class="form-control" type="number" min="0" name="max_orders" value="0">
+      </div>
+      <label class="form-group">Maximum workload (0 for unlimited)<input class="form-control" type="number" min="0" name="max_workload" value="0"></label>
+      <div class="form-group">
+        <label class="form-label">Sort Order</label>
+        <input class="form-control" type="number" min="0" name="sort_order" value="0">
+      </div>
+      <div class="form-group" style="align-self:flex-end">
+        <button class="btn btn-primary" type="submit" {% if not selected_branch_id %}disabled{% endif %}>Add Slot</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card mb-4">
+  <div class="card-header">Delivery Slots</div>
+  <div class="card-body">
+    {% for slot in slots %}
+    <div class="card mb-3">
+      <div class="card-body">
+        <form method="POST" action="{{ url_for('admin.delivery_schedule') }}" class="form-row">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="action" value="update_slot">
+          <input type="hidden" name="branch_id" value="{{ selected_branch_id or '' }}">
+          <input type="hidden" name="slot_id" value="{{ slot.id }}">
+          <div class="form-group">
+            <label class="form-label">Name</label>
+            <input class="form-control" type="text" name="name" value="{{ slot.name }}" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Start</label>
+            <input class="form-control" type="time" name="start_time" value="{{ slot.start_time.strftime('%H:%M') }}" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">End</label>
+            <input class="form-control" type="time" name="end_time" value="{{ slot.end_time.strftime('%H:%M') }}" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Max Orders</label>
+            <input class="form-control" type="number" min="0" name="max_orders" value="{{ slot.max_orders or 0 }}">
+          </div>
+      <label class="form-group">Maximum workload (0 for unlimited)<input class="form-control" type="number" min="0" name="max_workload" value="{{ slot.max_workload or 0 }}"></label>
+          <div class="form-group">
+            <label class="form-label">Sort Order</label>
+            <input class="form-control" type="number" min="0" name="sort_order" value="{{ slot.sort_order or 0 }}">
+          </div>
+          <div class="form-group" style="align-self:flex-end">
+            <label class="form-label flex items-center gap-2">
+              <input type="checkbox" name="is_active" {% if slot.is_active %}checked{% endif %}> Active
+            </label>
+          </div>
+          <div class="form-group" style="align-self:flex-end">
+            <button class="btn btn-primary btn-sm" type="submit">Save</button>
+          </div>
+        </form>
+        <form method="POST" action="{{ url_for('admin.delivery_schedule') }}" class="mt-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="action" value="delete_slot">
+          <input type="hidden" name="branch_id" value="{{ selected_branch_id or '' }}">
+          <input type="hidden" name="slot_id" value="{{ slot.id }}">
+          <button class="btn btn-sm btn-ghost" type="submit" data-confirm="Remove this delivery slot?">Delete</button>
+        </form>
+      </div>
+    </div>
+    {% else %}
+    <p class="text-muted text-center">No delivery slots configured. Checkout will fall back to default time slots.</p>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="card mb-4">
+  <div class="card-header">Weekly Availability</div>
+  <div class="card-body">
+    <form method="POST" action="{{ url_for('admin.delivery_schedule') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="save_days">
+      <input type="hidden" name="branch_id" value="{{ selected_branch_id or '' }}">
+      <div class="flex gap-4 flex-wrap">
+        {% for day, label in weekdays %}
+        <label class="form-label flex items-center gap-2">
+          <input type="checkbox" name="day_{{ day }}" {% if day_map.get(day, True) %}checked{% endif %}>
+          {{ label }}
+        </label>
+        {% endfor %}
+      </div>
+      <button class="btn btn-primary mt-3" type="submit" {% if not selected_branch_id %}disabled{% endif %}>Save Availability</button>
+    </form>
+  </div>
+</div>
+
+<div class="card mb-4">
+  <div class="card-header">Closed Dates / Holidays</div>
+  <div class="card-body">
+    <form method="POST" action="{{ url_for('admin.delivery_schedule') }}" class="form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="add_holiday">
+      <input type="hidden" name="branch_id" value="{{ selected_branch_id or '' }}">
+      <div class="form-group">
+        <label class="form-label">Date</label>
+        <input class="form-control" type="date" name="date" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Label</label>
+        <input class="form-control" type="text" name="label" placeholder="e.g. Diwali">
+      </div>
+      <div class="form-group" style="align-self:flex-end">
+        <button class="btn btn-primary" type="submit" {% if not selected_branch_id %}disabled{% endif %}>Add Closed Date</button>
+      </div>
+    </form>
+    <div class="table-responsive mt-3">
+      <table class="table">
+        <thead><tr><th>Date</th><th>Label</th><th></th></tr></thead>
+        <tbody>
+          {% for holiday in holidays %}
+          <tr>
+            <td>{{ holiday.date.strftime('%d %b %Y') }}</td>
+            <td>{{ holiday.label or 'Closed' }}</td>
+            <td>
+              <form method="POST" action="{{ url_for('admin.delivery_schedule') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="delete_holiday">
+                <input type="hidden" name="branch_id" value="{{ selected_branch_id or '' }}">
+                <input type="hidden" name="holiday_id" value="{{ holiday.id }}">
+                <button class="btn btn-sm btn-ghost" type="submit" data-confirm="Remove this closed date?">Remove</button>
+              </form>
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="3" class="text-center text-muted">No closed dates configured.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">Capacity Overview — {{ today.strftime('%d %b %Y') }}</div>
+  <div class="table-responsive">
+    <table class="table">
+      <thead><tr><th>Slot</th><th>Time</th><th>Booked</th><th>Max</th><th>Status</th></tr></thead>
+      <tbody>
+        {% for item in slot_capacity %}
+        <tr>
+          <td>{{ item.slot.name }}</td>
+          <td>{{ item.slot.label }}</td>
+          <td>{{ item.booked }}</td>
+          <td>{{ item.slot.max_orders if item.slot.max_orders else '∞' }}<br><small>Workload {{ item.workload }} / {{ item.slot.max_workload or '∞' }}</small></td>
+          <td>
+            {% if item.status == 'open' %}<span class="badge badge-green">Open</span>
+            {% elif item.status == 'full' %}<span class="badge badge-red">Full</span>
+            {% elif item.status == 'past' %}<span class="badge">Past</span>
+            {% else %}<span class="badge badge-red">Closed</span>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="text-center text-muted">No slots configured.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

@@ -10,7 +10,7 @@
             <td>{{ o.customer.name }}<br><span class="text-sm text-muted">{{ o.customer.email }}</span></td>
             <td>{{ o.item_count }}</td>
             <td style="font-weight:600;color:var(--caramel)">₹{{ o.total|int }}<br><span class="text-sm text-muted">GST ₹{{ (o.gst_amount or 0)|int }}</span></td>
-            <td><span class="badge {% if o.payment_status=='PAID' %}badge-green{% else %}badge-orange{% endif %}">{{ o.payment_status }}</span></td>
+            <td><span class="badge {% if o.payment_status=='PAID' %}badge-green{% else %}badge-orange{% endif %}">{{ o.payment_status }}</span><br><span class="admin-payment-method-badge" data-method="{{ (o.payment_method or '')|lower }}">{{ (o.payment_method or 'Method not recorded')|replace('_',' ')|title }}</span></td>
             <td><span class="badge {% if o.status=='DELIVERED' %}badge-green{% elif o.status=='CANCELLED' %}badge-red{% elif o.status=='ON_HOLD' %}badge-orange{% else %}badge-brown{% endif %}" data-order-status="{{ o.id }}">{{ o.status.replace('_',' ') }}</span></td>
             <td class="text-sm text-muted">{{ o.placed_at.strftime('%d %b %Y') }}</td>
             <td><a href="{{ url_for('admin.order_detail', order_id=o.id) }}" class="btn btn-ghost btn-sm">View</a></td>

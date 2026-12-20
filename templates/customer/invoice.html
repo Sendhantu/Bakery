@@ -83,8 +83,11 @@
         {% if order.discount > 0 %}<div style="display:flex;justify-content:space-between;padding:0.4rem 0;font-size:0.9rem;color:#7A9E7E"><span>Discount</span><span>−₹{{ order.discount|int }}</span></div>{% endif %}
         {% if order.loyalty_discount > 0 %}<div style="display:flex;justify-content:space-between;padding:0.4rem 0;font-size:0.9rem;color:#7A9E7E"><span>Loyalty Discount</span><span>−₹{{ order.loyalty_discount|int }}</span></div>{% endif %}
         <div style="display:flex;justify-content:space-between;padding:0.4rem 0;font-size:0.9rem"><span style="color:#7A6A5A">Taxable Value</span><span>₹{{ '%.2f'|format(taxable_amount or 0) }}</span></div>
-        <div style="display:flex;justify-content:space-between;padding:0.4rem 0;font-size:0.9rem"><span style="color:#7A6A5A">CGST ({{ ((order.gst_rate or 0) / 2)|round(3) }}%)</span><span>₹{{ '%.2f'|format(cgst_amount or 0) }}</span></div>
-        <div style="display:flex;justify-content:space-between;padding:0.4rem 0;font-size:0.9rem"><span style="color:#7A6A5A">SGST ({{ ((order.gst_rate or 0) / 2)|round(3) }}%)</span><span>₹{{ '%.2f'|format(sgst_amount or 0) }}</span></div>
+        {% set cgst_pct = ((order.gst_rate or 0) / 2) %}
+        {% set sgst_pct = ((order.gst_rate or 0) / 2) %}
+        {% macro fmt_pct(v) -%}{{ '%g' % (v|float) }}{%- endmacro %}
+        <div style="display:flex;justify-content:space-between;padding:0.4rem 0;font-size:0.9rem"><span style="color:#7A6A5A">CGST ({{ fmt_pct(cgst_pct) }}%)</span><span>₹{{ '%.2f'|format(cgst_amount or 0) }}</span></div>
+        <div style="display:flex;justify-content:space-between;padding:0.4rem 0;font-size:0.9rem"><span style="color:#7A6A5A">SGST ({{ fmt_pct(sgst_pct) }}%)</span><span>₹{{ '%.2f'|format(sgst_amount or 0) }}</span></div>
         <div style="display:flex;justify-content:space-between;padding:0.4rem 0;font-size:0.9rem"><span style="color:#7A6A5A">Delivery</span><span>{% if order.delivery_charge == 0 %}FREE{% else %}₹{{ order.delivery_charge|int }}{% endif %}</span></div>
         <div style="display:flex;justify-content:space-between;padding:0.75rem 0;border-top:2px solid #5C3D2E;margin-top:0.5rem">
           <span style="font-weight:700">Total</span>

@@ -1,0 +1,10 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Item feedback{% endblock %}
+{% block content %}
+<h1 class="section-title mb-2">Item feedback</h1>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Branch</th><th scope="col">Product</th><th scope="col">Size</th><th scope="col">Matched description</th><th scope="col">Did not match</th></tr></thead>
+  <tbody>{% for (branch, product, size), counts in rows %}<tr><td>{{ branch }}</td><td>{{ product }}</td><td>{{ size or '—' }}</td><td>{{ counts[0] }}</td><td>{{ counts[1] }}</td></tr>
+  {% else %}<tr><td colspan="5">No responses yet.</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endblock %}

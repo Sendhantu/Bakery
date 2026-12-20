@@ -1,3 +1,4 @@
+import re
 from collections import defaultdict
 
 from sqlalchemy import case, func, or_
@@ -195,7 +196,7 @@ def get_customer_products_page(filters, page, per_page):
     sort = filters.get("sort") or "featured"
     customer_id = filters.get("customer_id")
 
-    if q and sort in {"featured", "relevance"} and eggless is None and not occasion:
+    if filters.get("lead_hours") is None and q and sort in {"featured", "relevance"} and eggless is None and not occasion:
         import os
 
         import meilisearch
@@ -272,6 +273,14 @@ def get_customer_products_page(filters, page, per_page):
             pass
 
     query = Product.query.options(selectinload(Product.category)).filter_by(is_active=True)
+    lead_hours = filters.get("lead_hours")
+    if lead_hours is not None:
+        query = query.filter(Product.variants.any(ProductVariant.stock > 0))
+        if lead_hours < 0:
+            query = query.filter(False)
+        else:
+            query = query.filter(or_(Product.preorder_required.is_not(True),
+                                     func.coalesce(Product.minimum_notice_hours, 24) <= lead_hours))
     if q:
         like = f"%{q}%"
         query = query.filter(
@@ -498,3 +507,198 @@ def build_category_revenue_rows(category_revenue):
             round((row["revenue"] / max_revenue) * 100, 1) if max_revenue else 0
         )
     return normalized_rows
+
+
+# ─────────────────────────────────────────────────────────────
+# HOMEPAGE HELPERS
+# ─────────────────────────────────────────────────────────────
+HOME_CELEBRATIONS = [
+    ("birthday", "Birthdays", "🎂"),
+    ("anniversary", "Anniversaries", "💞"),
+    ("wedding", "Weddings", "💍"),
+    ("valentines", "Valentine's Day", "💐"),
+    ("christmas", "Christmas", "🎄"),
+    ("diwali", "Diwali", "🪔"),
+    ("newyear", "New Year", "🥂"),
+    ("party", "Parties", "🎉"),
+    ("celebration", "Celebrations", "✨"),
+    ("gift", "Gifting", "🎁"),
+]
+
+
+def get_home_bestsellers(limit=8):
+    """Return (products, has_real_sales) ordered by actual units sold.
+
+    Sales come from delivered, paid orders (see ``analytics_service``). When
+    there is no sales history the featured products are returned instead and
+    ``has_real_sales`` is ``False`` so the UI can label the section honestly.
+    """
+    from services import analytics_service
+
+    products = []
+    try:
+        rows = analytics_service.units_sold(period="year", limit=limit)
+    except Exception:
+        rows = []
+    ordered_ids = [row["product_id"] for row in rows if row.get("product_id")]
+    if ordered_ids:
+        found = {
+            product.id: product
+            for product in Product.query.filter(
+                Product.id.in_(ordered_ids), Product.is_active.is_(True)
+            ).all()
+        }
+        products = [found[pid] for pid in ordered_ids if pid in found]
+
+    has_real_sales = bool(products)
+    if not products:
+        products = (
+            Product.query.filter_by(is_featured=True, is_active=True)
+            .order_by(Product.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+    enrich_products(products)
+    return products[:limit], has_real_sales
+
+
+def get_home_fresh_bakes(limit=8, exclude_ids=None):
+    """Return active products that are genuinely in stock right now.
+
+    Only real availability is used — no invented freshness dates or stock
+    levels. Products already shown elsewhere can be excluded to avoid
+    duplicate rows.
+    """
+    exclude_ids = set(exclude_ids or [])
+    query = (
+        Product.query.join(ProductVariant)
+        .filter(Product.is_active.is_(True))
+        .group_by(Product.id)
+        .having(func.coalesce(func.sum(ProductVariant.stock), 0) > 0)
+        .order_by(Product.created_at.desc(), Product.id.desc())
+    )
+    products = [
+        product
+        for product in query.limit(limit + len(exclude_ids) + 5).all()
+        if product.id not in exclude_ids
+    ]
+    if not products:
+        products = query.limit(limit).all()
+    products = products[:limit]
+    enrich_products(products)
+    return products
+
+
+def get_home_celebrations(limit=6):
+    """Build celebration cards from occasion tags that real products carry."""
+    products = Product.query.filter(Product.is_active.is_(True)).all()
+    counts = defaultdict(int)
+    sample = {}
+    for product in products:
+        tags = {
+            tag
+            for tag in re.split(r"[,\s]+", (product.occasion_tags or "").lower())
+            if tag
+        }
+        for key, _label, _icon in HOME_CELEBRATIONS:
+            if key in tags:
+                counts[key] += 1
+                sample.setdefault(key, product)
+
+    cards = []
+    for key, label, icon in HOME_CELEBRATIONS:
+        if not counts.get(key):
+            continue
+        product = sample[key]
+        cards.append(
+            {
+                "key": key,
+                "label": label,
+                "icon": icon,
+                "count": counts[key],
+                "image": product.image_src,
+                "fallback_image": product.fallback_image_src,
+            }
+        )
+    return cards[:limit]
+
+
+def get_home_offers(limit=3):
+    """Return promotional offer cards built from genuine active offers.
+
+    Cards are derived from currently-valid coupons plus the real free-delivery
+    threshold, so the banner never advertises an offer that is not live.
+    """
+    from flask import current_app
+
+    offers = []
+    coupons = [
+        coupon
+        for coupon in Coupon.query.filter_by(is_active=True).all()
+        if coupon.is_valid()
+    ]
+    coupons.sort(key=lambda coupon: float(coupon.discount_value or 0), reverse=True)
+    for coupon in coupons[: max(limit - 1, 0)]:
+        amount = int(float(coupon.discount_value or 0))
+        is_percentage = (coupon.discount_type or "percentage") == "percentage"
+        headline = f"{amount}% off" if is_percentage else f"₹{amount} off"
+        sub = ""
+        min_order = int(float(coupon.min_order_value or 0))
+        if min_order:
+            sub = f"On orders above ₹{min_order}"
+        offers.append(
+            {
+                "icon": (
+                    "fa-solid fa-percent"
+                    if is_percentage
+                    else "fa-solid fa-indian-rupee-sign"
+                ),
+                "headline": headline,
+                "sub": sub,
+                "code": coupon.code,
+            }
+        )
+
+    threshold = current_app.config.get("DELIVERY_FREE_THRESHOLD")
+    if threshold and len(offers) < limit:
+        offers.append(
+            {
+                "icon": "fa-solid fa-truck-fast",
+                "headline": "Free delivery",
+                "sub": f"On orders above ₹{int(threshold)}",
+                "code": None,
+            }
+        )
+    return offers[:limit]
+
+
+def get_home_reviews(limit=3):
+    """Return recent genuine reviews with comments to showcase on the homepage."""
+    rows = (
+        db.session.query(Review)
+        .join(Product, Product.id == Review.product_id)
+        .filter(
+            Product.is_active.is_(True),
+            Review.comment.isnot(None),
+            Review.comment != "",
+            Review.rating >= 4,
+        )
+        .order_by(Review.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    reviews = []
+    for review in rows:
+        author = review.author
+        name = (author.name if author and author.name else "Customer").strip()
+        reviews.append(
+            {
+                "id": review.id,
+                "rating": review.rating,
+                "comment": review.comment.strip(),
+                "author_name": name.split()[0] if name else "Customer",
+                "product_id": review.product_id,
+                "product_name": review.product.name if review.product else "",
+            }
+        )
+    return reviews

@@ -1,145 +1,193 @@
 {% extends 'admin/base_admin.html' %}
 {% block title %}Delivery Agents — Admin{% endblock %}
 {% block content %}
-<section class="admin-page-intro">
-  <div class="flex justify-between items-start gap-2 flex-wrap">
-    <div>
-    <span class="portal-auth-kicker">Delivery Management</span>
-    <h1 class="section-title">Delivery Team</h1>
-    <p class="section-subtitle" style="margin-bottom:0">Create rider accounts, reset credentials, and control access from one screen.</p>
+<section class="agents-page">
+  <div class="agents-header">
+    <div class="agents-header-copy">
+      <span class="portal-auth-kicker agents-kicker">Delivery Management</span>
+      <h1 class="section-title agents-title">Delivery Team</h1>
+      <p class="agents-subtitle">Create and manage rider accounts, access, credentials and workload.</p>
     </div>
-    <button type="button" class="btn btn-primary" data-toggle-target="#add-agent-form" data-toggle-hide-self>Create Delivery Account</button>
+    <button type="button" class="btn btn-primary agents-create-btn" data-agent-create>
+      <span class="material-symbols-outlined" aria-hidden="true">add</span>
+      Create Delivery Account
+    </button>
+  </div>
+
+  <div class="stat-grid agents-summary">
+    <div class="stat-card brown">
+      <div class="stat-value">{{ stats.total }}</div>
+      <div class="stat-label">Riders</div>
+    </div>
+    <div class="stat-card green">
+      <div class="stat-value">{{ stats.active }}</div>
+      <div class="stat-label">Active</div>
+    </div>
+    <div class="stat-card orange">
+      <div class="stat-value">{{ stats.busy }}</div>
+      <div class="stat-label">Busy</div>
+    </div>
+    <div class="stat-card rose">
+      <div class="stat-value">{{ stats.inactive }}</div>
+      <div class="stat-label">Inactive</div>
+    </div>
+  </div>
+
+  <div class="card agents-section">
+    <div class="card-header">Existing Rider Accounts</div>
+    <div class="table-wrap">
+      <table class="agents-table">
+        <thead>
+          <tr>
+            <th>Rider</th>
+            <th>Account</th>
+            <th>Status</th>
+            <th>Workload</th>
+            <th>Cash</th>
+            <th>Password</th>
+            <th class="agents-th-actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for agent in agents %}
+          <tr>
+            <td>
+              <div class="agents-rider-name">{{ agent.name }}</div>
+              <div class="agents-rider-phone">{{ agent.phone or 'No phone' }}</div>
+            </td>
+            <td>
+              {% if agent.user %}
+              <div class="agents-email">{{ agent.user.email }}</div>
+              <div class="agents-role">Role: {{ agent.user.role|title }}</div>
+              {% else %}
+              <div class="text-sm text-muted">Legacy profile without login</div>
+              {% endif %}
+            </td>
+            <td>
+              <div class="agents-status">
+                {% if agent.user and agent.user.is_active %}
+                <span class="badge badge-green">Active</span>
+                <span class="badge {% if agent.availability %}badge-blue{% else %}badge-orange{% endif %}">
+                  {% if agent.availability %}Available{% else %}Busy{% endif %}
+                </span>
+                {% else %}
+                <span class="badge badge-red">Inactive</span>
+                {% endif %}
+              </div>
+            </td>
+            <td>
+              <div class="agents-workload">Active: <strong>{{ agent.open_delivery_count }}</strong></div>
+              <div class="agents-workload">Completed: <strong>{{ agent.completed_delivery_count }}</strong></div>
+            </td>
+            <td>
+              <a href="{{ url_for('admin.delivery_cash_ledger', agent_id=agent.id) }}" class="badge {% if agent.cash_balance > 0 %}badge-orange{% else %}badge-green{% endif %}">
+                ₹{{ agent.cash_balance|int }}
+              </a>
+            </td>
+            <td>
+              {% if agent.user %}
+              <form method="POST" action="{{ url_for('admin.reset_agent_password', agent_id=agent.id) }}" class="ops-password-form agents-password-form">
+                <input class="form-control" type="text" name="password" minlength="8" required placeholder="New password">
+                <button type="submit" class="btn btn-outline btn-sm">Reset</button>
+              </form>
+              {% else %}
+              <span class="text-sm text-muted">Unavailable</span>
+              {% endif %}
+            </td>
+            <td>
+              <div class="agents-actions">
+                {% if agent.user %}
+                <form method="POST" action="{{ url_for('admin.toggle_agent_access', agent_id=agent.id) }}">
+                  <button type="submit" class="btn btn-sm {% if agent.user.is_active %}btn-ghost{% else %}btn-primary{% endif %}" {% if agent.user.is_active %}data-confirm="Deactivate this rider account?"{% endif %}>
+                    {% if agent.user.is_active %}Deactivate{% else %}Activate{% endif %}
+                  </button>
+                </form>
+                {% else %}
+                <span class="text-sm text-muted">Unavailable</span>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+          {% else %}
+          <tr>
+            <td colspan="7" class="text-center text-muted">No rider accounts yet.</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
 </section>
 
-<div class="stat-grid">
-  <div class="stat-card brown">
-    <div class="stat-value">{{ stats.total }}</div>
-    <div class="stat-label">Total Rider Profiles</div>
-  </div>
-  <div class="stat-card green">
-    <div class="stat-value">{{ stats.active }}</div>
-    <div class="stat-label">Active Accounts</div>
-  </div>
-  <div class="stat-card orange">
-    <div class="stat-value">{{ stats.busy }}</div>
-    <div class="stat-label">Currently Busy</div>
-  </div>
-  <div class="stat-card rose">
-    <div class="stat-value">{{ stats.inactive }}</div>
-    <div class="stat-label">Inactive Accounts</div>
+<div id="add-agent-modal" class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="add-agent-modal-title">
+  <div class="agent-modal-backdrop" data-agent-modal-close></div>
+  <div class="agent-modal-dialog" role="document">
+    <div class="agent-modal-header">
+      <h3 id="add-agent-modal-title" class="agent-modal-title">Create Delivery Account</h3>
+      <button type="button" class="agent-modal-close" data-agent-modal-close aria-label="Close">&times;</button>
+    </div>
+    <div class="agent-modal-body">
+      <form method="POST" action="{{ url_for('admin.add_agent') }}">
+        <div class="agent-fields">
+          <div class="form-group">
+            <label class="form-label">Rider Name *</label>
+            <input class="form-control" name="name" required placeholder="Rider full name">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Phone Number *</label>
+            <input class="form-control" name="phone" required placeholder="+91 9XXXXXXXXX">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Email / Login *</label>
+            <input class="form-control" type="email" name="email" required placeholder="rider@bakery.com">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Temporary Password *</label>
+            <input class="form-control" type="text" name="password" required minlength="8" placeholder="At least 8 characters">
+          </div>
+        </div>
+        <p class="text-sm text-muted agent-modal-hint">Share the temporary password with the rider and ask them to change it after signing in.</p>
+        <div class="agent-modal-actions">
+          <button type="button" class="btn btn-outline" data-agent-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Create Account</button>
+        </div>
+      </form>
+    </div>
   </div>
 </div>
+{% endblock %}
 
-<div class="card mb-4 hidden" id="add-agent-form">
-  <div class="card-header">Create Delivery Login</div>
-  <div class="card-body">
-    <form method="POST" action="{{ url_for('admin.add_agent') }}" class="ops-form-grid">
-      <div class="form-group">
-        <label class="form-label">Rider Name</label>
-        <input class="form-control" name="name" required placeholder="Rider full name">
-      </div>
-      <div class="form-group">
-        <label class="form-label">Phone</label>
-        <input class="form-control" name="phone" required placeholder="+91 9XXXXXXXXX">
-      </div>
-      <div class="form-group">
-        <label class="form-label">Login Email</label>
-        <input class="form-control" type="email" name="email" required placeholder="rider@bakery.com">
-      </div>
-      <div class="form-group">
-        <label class="form-label">Temporary Password</label>
-        <input class="form-control" type="text" name="password" required minlength="8" placeholder="At least 8 characters">
-      </div>
-      <div class="ops-form-actions">
-        <button type="submit" class="btn btn-primary">Create Rider Account</button>
-        <button type="button" class="btn btn-outline" data-hide-target="#add-agent-form">Cancel</button>
-      </div>
-    </form>
-    <p class="text-sm text-muted mt-2">Share the temporary password with the rider and ask them to change it after signing in.</p>
-  </div>
-</div>
-
-<div class="card">
-  <div class="card-header">Existing Rider Accounts</div>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Rider</th>
-          <th>Login</th>
-          <th>Access</th>
-          <th>Workload</th>
-          <th>Cash</th>
-          <th>Reset Password</th>
-          <th>Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for agent in agents %}
-        <tr>
-          <td>
-            <div class="ops-table-primary">{{ agent.name }}</div>
-            <div class="text-sm text-muted">{{ agent.phone or 'No phone' }}</div>
-          </td>
-          <td>
-            {% if agent.user %}
-            <div class="ops-table-primary">{{ agent.user.email }}</div>
-            <div class="text-sm text-muted">Role: {{ agent.user.role }}</div>
-            {% else %}
-            <div class="text-sm text-muted">Legacy profile without login</div>
-            {% endif %}
-          </td>
-          <td>
-            {% if agent.user and agent.user.is_active %}
-            <span class="badge badge-green">Active</span>
-            {% else %}
-            <span class="badge badge-red">Inactive</span>
-            {% endif %}
-            <div class="mt-1">
-              <span class="badge {% if agent.availability and agent.user and agent.user.is_active %}badge-blue{% else %}badge-orange{% endif %}">
-                {% if agent.availability and agent.user and agent.user.is_active %}Available{% else %}Busy / Locked{% endif %}
-              </span>
-            </div>
-          </td>
-          <td>
-            <div class="ops-table-primary">{{ agent.open_delivery_count }}</div>
-            <div class="text-sm text-muted">{{ agent.completed_delivery_count }} completed</div>
-          </td>
-          <td>
-            <a href="{{ url_for('admin.delivery_cash_ledger', agent_id=agent.id) }}" class="badge {% if agent.cash_balance > 0 %}badge-orange{% else %}badge-green{% endif %}">
-              ₹{{ agent.cash_balance|int }}
-            </a>
-          </td>
-          <td>
-            {% if agent.user %}
-            <form method="POST" action="{{ url_for('admin.reset_agent_password', agent_id=agent.id) }}" class="ops-password-form">
-              <input class="form-control" type="text" name="password" minlength="8" required placeholder="New password">
-              <button type="submit" class="btn btn-outline btn-sm">Reset</button>
-            </form>
-            {% else %}
-            <span class="text-sm text-muted">Unavailable</span>
-            {% endif %}
-          </td>
-          <td>
-            {% if agent.user %}
-            <form method="POST" action="{{ url_for('admin.toggle_agent_access', agent_id=agent.id) }}">
-              <button type="submit" class="btn btn-sm {% if agent.user.is_active %}btn-ghost{% else %}btn-primary{% endif %}" {% if agent.user.is_active %}data-confirm="Deactivate this rider account?"{% endif %}>
-                {% if agent.user.is_active %}Deactivate{% else %}Activate{% endif %}
-              </button>
-            </form>
-            {% else %}
-            <span class="text-sm text-muted">Unavailable</span>
-            {% endif %}
-          </td>
-        </tr>
-        {% else %}
-        <tr>
-          <td colspan="7" class="text-center text-muted">No rider accounts yet.</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</div>
+{% block scripts %}
+<script>
+function initAgentModals() {
+  const modal = document.getElementById('add-agent-modal');
+  if (!modal || modal.dataset.bound === '1') return;
+  modal.dataset.bound = '1';
+  const openBtn = document.querySelector('[data-agent-create]');
+  const open = () => {
+    modal.classList.add('is-open');
+    document.body.classList.add('no-scroll');
+    const first = modal.querySelector('input[name="name"]');
+    if (first && first.focus) first.focus();
+  };
+  const close = () => {
+    modal.classList.remove('is-open');
+    document.body.classList.remove('no-scroll');
+    if (openBtn && openBtn.focus) openBtn.focus();
+  };
+  if (openBtn) openBtn.addEventListener('click', (e) => { e.preventDefault(); open(); });
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  modal.querySelectorAll('[data-agent-modal-close]').forEach((el) => {
+    el.addEventListener('click', (e) => { e.preventDefault(); close(); });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal.classList.contains('is-open')) {
+      e.preventDefault();
+      close();
+    }
+  });
+}
+document.addEventListener('DOMContentLoaded', initAgentModals);
+document.addEventListener('sweetcrumbs:admin-page-loaded', initAgentModals);
+</script>
 {% endblock %}

@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from models import PricingRule, ProductionBatch
-from clock import utcnow
+from clock import bakery_local_datetime, utcnow
 
 
 class PricingService:
@@ -10,6 +10,13 @@ class PricingService:
         price = Decimal(str((variant.price if variant else product.base_price) or 0))
         now = at or utcnow()
         applied_rule = None
+        season_day = bakery_local_datetime(now).date()
+        if (
+            product.seasonal_price is not None and product.seasonal_from and product.seasonal_until
+            and product.seasonal_from <= season_day <= product.seasonal_until
+            and (variant is None or product.variants.count() <= 1)
+        ):
+            return {"price": product.seasonal_price, "rule": None, "original_price": price}
 
         rules = (
             PricingRule.query.filter_by(is_active=True)

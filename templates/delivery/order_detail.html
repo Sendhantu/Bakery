@@ -5,7 +5,7 @@
   <div class="flex justify-between items-center mb-4">
     <div>
       <h1 class="section-title">Order #{{ order.order_number }}</h1>
-      <p class="text-muted">{{ order.customer.name }} · {{ order.delivery_slot }} · {{ order.delivery_date }}</p>
+      <p class="text-muted">{{ order.delivery_recipient_name }} · {{ order.delivery_slot }} · {{ order.delivery_date }}</p>
     </div>
     <a href="{{ url_for('delivery.dashboard') }}" class="btn btn-ghost btn-sm">← Back</a>
   </div>
@@ -21,7 +21,7 @@
           <a href="{{ map_link_url(map_query, latitude, longitude) }}" class="btn btn-outline btn-sm" target="_blank" rel="noopener">Open Maps ↗</a>
           {% endif %}
         </div>
-        <p><strong>Customer:</strong> {{ order.customer.name }}</p>
+        <p><strong>Customer:</strong> {{ order.delivery_recipient_name }}</p>
         <p><strong>Phone:</strong> <a href="tel:{{ order.phone }}">{{ order.phone }}</a></p>
         <p><strong>Order Type:</strong> {{ order.fulfillment_type.replace('_', ' ').title() if order.fulfillment_type else 'Delivery' }}</p>
         <p><strong>Address:</strong> {{ order.address_line1 }}{% if order.address_line2 %}, {{ order.address_line2 }}{% endif %}, {{ order.city }} — {{ order.pincode }}</p>

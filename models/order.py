@@ -12,6 +12,7 @@ ORDER_STATUSES = [
     "BAKING",
     "DECORATING",
     "PREPARING",
+    "PACKING",
     "PACKED",
     "READY_FOR_DISPATCH",
     "OUT_FOR_DELIVERY",
@@ -41,12 +42,14 @@ PAYMENT_STATES = [
 ORDER_STATUS_TRANSITIONS = {
     "AWAITING_PAYMENT": ["PLACED", "PAYMENT_FAILED", "CANCELLED"],
     "PAYMENT_FAILED": ["AWAITING_PAYMENT", "CANCELLED"],
-    "PLACED": ["CONFIRMED", "PREPARING", "PACKED", "READY_FOR_PICKUP", "ON_HOLD", "CANCELLED"],
+    "PLACED": ["CONFIRMED", "BAKING", "PREPARING", "PACKED", "READY_FOR_PICKUP", "ON_HOLD", "CANCELLED"],
     "CONFIRMED": ["BAKING", "PREPARING", "ON_HOLD", "DELAYED", "CANCELLED"],
-    "BAKING": ["DECORATING", "PACKED", "READY_FOR_PICKUP", "READY_FOR_DISPATCH", "ON_HOLD", "DELAYED", "CANCELLED"],
-    "DECORATING": ["READY_FOR_PICKUP", "READY_FOR_DISPATCH", "PACKED", "ON_HOLD", "DELAYED", "CANCELLED"],
-    "PREPARING": ["BAKING", "DECORATING", "PACKED", "READY_FOR_PICKUP", "ON_HOLD", "DELAYED", "CANCELLED"],
+    "BAKING": ["DECORATING", "PACKING", "PACKED", "READY_FOR_PICKUP", "READY_FOR_DISPATCH", "ON_HOLD", "DELAYED", "CANCELLED"],
+    "DECORATING": ["PACKING", "READY_FOR_PICKUP", "READY_FOR_DISPATCH", "PACKED", "ON_HOLD", "DELAYED", "CANCELLED"],
+    "PREPARING": ["BAKING", "DECORATING", "PACKING", "PACKED", "READY_FOR_PICKUP", "ON_HOLD", "DELAYED", "CANCELLED"],
+    "PACKING": ["PACKED", "ON_HOLD", "CANCELLED"],
     "PACKED": [
+        "PICKED_UP",
         "READY_FOR_DISPATCH",
         "OUT_FOR_DELIVERY",
         "READY_FOR_PICKUP",
@@ -85,6 +88,7 @@ ORDER_STATUS_LABELS = {
     "BAKING": "Baking / In the Oven",
     "PREPARING": "Baking / In the Oven",
     "DECORATING": "Decorating",
+    "PACKING": "Packing",
     "PACKED": "Packed",
     "READY_FOR_PICKUP": "Ready for Pickup",
     "READY_TO_SERVE": "Ready to Serve",
@@ -103,8 +107,8 @@ ORDER_STATUS_LABELS = {
     "REFUNDED": "Refunded",
     "DELIVERY_ATTEMPTED": "Delivery Attempted",
 }
-PICKUP_TRACKING_FLOW = ["PLACED", "CONFIRMED", "BAKING", "DECORATING", "READY_FOR_PICKUP", "PICKED_UP"]
-DELIVERY_TRACKING_FLOW = ["PLACED", "CONFIRMED", "BAKING", "DECORATING", "READY_FOR_DISPATCH", "OUT_FOR_DELIVERY", "DELIVERED"]
+PICKUP_TRACKING_FLOW = ["PLACED", "CONFIRMED", "BAKING", "DECORATING", "PACKING", "READY_FOR_PICKUP", "PICKED_UP"]
+DELIVERY_TRACKING_FLOW = ["PLACED", "CONFIRMED", "BAKING", "DECORATING", "PACKING", "READY_FOR_DISPATCH", "OUT_FOR_DELIVERY", "DELIVERED"]
 DINE_IN_TRACKING_FLOW = ["PLACED", "CONFIRMED", "PREPARING", "READY_TO_SERVE", "SERVED", "COMPLETED"]
 TRACKING_STATUS_ALIASES = {
     "PREPARING": "BAKING",
@@ -192,6 +196,9 @@ class Order(db.Model):
     order_number = db.Column(db.String(20), unique=True, nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     branch_id = db.Column(db.Integer, db.ForeignKey("branches.id"))
+    created_by_staff_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), index=True
+    )
     status = db.Column(db.String(30), default="PLACED")
     source = db.Column(db.String(20), default="WEB")
     channel = db.Column(db.String(20), default="online", nullable=False)
@@ -240,6 +247,13 @@ class Order(db.Model):
     delivery_slot = db.Column(db.String(50))
     delivery_date = db.Column(db.Date)
     special_note = db.Column(db.Text)
+    gift_details = db.Column(db.JSON)
+    bulk_destinations = db.Column(db.JSON)
+    collection_code = db.Column(db.String(8))
+    pickup_shelf = db.Column(db.String(80))
+    packing_checks = db.Column(db.JSON)
+    pickup_package_count = db.Column(db.Integer)
+    pickup_collected_at = db.Column(db.DateTime)
     occasion = db.Column(db.String(100))
 
     payment_method = db.Column(db.String(50), default="COD")
@@ -287,6 +301,8 @@ class Order(db.Model):
     updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
     is_locked = db.Column(db.Boolean, default=False)
     address_changes = db.Column(db.Integer, default=0)
+    accepted_at = db.Column(db.DateTime)
+    accepted_by_delivery_agent_id = db.Column(db.Integer, db.ForeignKey('delivery_agents.id'))
 
     items = db.relationship(
         "OrderItem",
@@ -309,6 +325,11 @@ class Order(db.Model):
         foreign_keys="LoyaltyLedger.order_id",
     )
     branch = db.relationship("Branch", backref="orders")
+    created_by_staff = db.relationship(
+        "User",
+        foreign_keys=[created_by_staff_id],
+        backref=db.backref("walkin_orders_created", lazy="dynamic"),
+    )
     dining_table = db.relationship("DiningTable")
     table_session = db.relationship("TableMenuSession")
     status_history = db.relationship(
@@ -319,6 +340,7 @@ class Order(db.Model):
     )
 
     __table_args__ = (
+        db.Index("uq_orders_collection_code", "collection_code", unique=True),
         db.Index("idx_order_user", "user_id"),
         db.Index("idx_order_status", "status"),
         db.Index(
@@ -328,12 +350,39 @@ class Order(db.Model):
             "idx_order_branch_status_date", "branch_id", "status", "delivery_date"
         ),
         db.Index("idx_order_user_status_placed", "user_id", "status", "placed_at"),
+        db.Index(
+            "idx_order_created_by_staff", "created_by_staff_id", "branch_id", "placed_at"
+        ),
     )
 
     def can_cancel(self):
-        if (self.status or "").upper() != "PLACED" or not self.placed_at:
+        status = (self.status or "").upper()
+        pending_gift = status == "AWAITING_PAYMENT" and (self.gift_details or self.bulk_destinations)
+        if (status != "PLACED" and not pending_gift) or not self.placed_at:
             return False
         return utcnow() <= self.customer_cancel_deadline()
+
+    @property
+    def delivery_recipient_name(self):
+        if self.gift_details:
+            return self.gift_details["name"]
+        return self.customer.name if self.customer else ""
+
+    @property
+    def pickup_is_ready(self):
+        return self.fulfillment_type == "PICKUP" and self.status in {"READY_FOR_PICKUP", "PACKED"}
+
+    @staticmethod
+    def new_collection_code():
+        return secrets.token_hex(4).upper()
+
+    def can_edit_cake_messages(self):
+        if self.status not in {"AWAITING_PAYMENT", "PLACED", "CONFIRMED"} or self.is_locked:
+            return False
+        early_statuses = {"AWAITING_PAYMENT", "PAYMENT_FAILED", "PLACED", "CONFIRMED", "ON_HOLD"}
+        return not self.status_history.filter(
+            OrderStatusHistory.new_status.notin_(early_statuses)
+        ).count()
 
     def customer_cancel_deadline(self):
         if not self.placed_at:
@@ -399,6 +448,8 @@ class Order(db.Model):
         return self.status in ["PLACED"] and not self.is_locked
 
     def can_change_address(self):
+        if self.gift_details or self.bulk_destinations:
+            return False
         if (self.fulfillment_type or "DELIVERY").upper() == "PICKUP":
             return False
         return (
@@ -425,12 +476,57 @@ class OrderItem(db.Model):
     order_id = db.Column(db.Integer, db.ForeignKey("orders.id"), nullable=False)
     product_id = db.Column(db.Integer, db.ForeignKey("products.id"), nullable=False)
     variant_id = db.Column(db.Integer, db.ForeignKey("product_variants.id"))
+    custom_design_id = db.Column(db.Integer, db.ForeignKey("cake_designs.id"))
+    design_summary = db.Column(db.Text)
+    cake_messages = db.Column(db.JSON)
+    cake_message_edited_at = db.Column(db.DateTime)
+    cake_message_acknowledged_at = db.Column(db.DateTime)
+    description_matched = db.Column(db.Boolean)
+    unavailable_resolution = db.Column(db.JSON)
+    unavailable_choice = db.Column(db.JSON)
+    unavailable_offer = db.Column(db.JSON)
+    care_instructions = db.Column(db.JSON)
+    box_group = db.Column(db.String(40))
     product_name = db.Column(db.String(200))
     variant_name = db.Column(db.String(100))
     quantity = db.Column(db.Integer, nullable=False)
     unit_price = db.Column(db.Numeric(10, 2), nullable=False)
     subtotal = db.Column(db.Numeric(10, 2), nullable=False)
     variant = db.relationship("ProductVariant")
+
+    @property
+    def has_unacknowledged_wording(self):
+        return not self.shortage_refunded and self.displayed_cake_messages is not None and self.cake_message_edited_at is not None and (
+            self.cake_message_acknowledged_at is None
+            or self.cake_message_edited_at > self.cake_message_acknowledged_at
+        )
+
+    @property
+    def shortage_refunded(self):
+        return (self.unavailable_resolution or {}).get("action") == "refund"
+
+    @property
+    def displayed_design(self):
+        return (self.design_summary or "").split(" — “", 1)[0]
+
+    @property
+    def ordered_size(self):
+        return self.variant_name or (self.displayed_design.split(" · ", 1)[0] if self.custom_design_id else "")
+
+    @property
+    def displayed_cake_messages(self):
+        if self.cake_messages is not None:
+            return self.cake_messages
+        if self.custom_design_id or (self.product and self.product.accepts_cake_message):
+            _, _, legacy_message = (self.design_summary or "").partition(" — “")
+            return [legacy_message.removesuffix("”")] + [""] * (self.quantity - 1)
+        return None
+
+    @property
+    def displayed_care_instructions(self):
+        if self.care_instructions is not None:
+            return self.care_instructions
+        return self.product.care_instructions if self.product else None
 
     __table_args__ = (
         db.Index("idx_order_item_order", "order_id"),

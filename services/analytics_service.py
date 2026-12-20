@@ -98,6 +98,22 @@ def total_revenue(period="today", start_date=None, end_date=None):
     ).scalar() or Decimal("0")
 
 
+def revenue_order_count(period="today", start_date=None, end_date=None):
+    start, end = period_bounds(period, start_date=start_date, end_date=end_date)
+    return Order.query.filter(*_revenue_order_filters(start, end)).count()
+
+
+def total_units_sold(period="today", start_date=None, end_date=None):
+    start, end = period_bounds(period, start_date=start_date, end_date=end_date)
+    return int(
+        db.session.query(func.coalesce(func.sum(OrderItem.quantity), 0))
+        .join(Order, OrderItem.order_id == Order.id)
+        .filter(*_revenue_order_filters(start, end))
+        .scalar()
+        or 0
+    )
+
+
 def _product_sales_query(start, end):
     return (
         db.session.query(
@@ -205,6 +221,15 @@ def default_granularity(period):
     return "day"
 
 
+def custom_range_granularity(start_date=None, end_date=None):
+    start, end = period_bounds(
+        "custom", start_date=start_date, end_date=end_date
+    )
+    if (end - start) <= timedelta(days=31):
+        return "day"
+    return "month"
+
+
 def revenue_trend(period="month", granularity=None, start_date=None, end_date=None):
     granularity = (granularity or default_granularity(period)).strip().lower()
     if granularity not in {"hour", "day", "month"}:
@@ -267,14 +292,23 @@ def analytics_payload(period="month", granularity=None, start_date=None, end_dat
             Order.fulfillment_type == "DINE_IN",
         ).count()
     )
+    revenue = float(
+        total_revenue(period, start_date=start_date, end_date=end_date)
+    )
+    units_sold_total = total_units_sold(
+        period, start_date=start_date, end_date=end_date
+    )
     return {
         "period": period,
         "period_label": PERIOD_LABELS.get(period, "Custom Range"),
         "granularity": granularity,
-        "revenue": float(
-            total_revenue(period, start_date=start_date, end_date=end_date)
-        ),
-        "trend": revenue_trend(
+        "revenue": revenue,
+        "avg_order_value": round(revenue / delivered_paid_orders, 2)
+        if delivered_paid_orders
+        else 0.0,
+        "delivered_paid_count": delivered_paid_orders,
+        "units_sold_total": units_sold_total,
+        "revenue_trend": revenue_trend(
             period,
             granularity=granularity,
             start_date=start_date,

@@ -109,8 +109,22 @@ class InventoryService:
                 if stock < 0:
                     raise ValidationError("Variant stock cannot be negative.")
 
+                portion = {}
+                if "servings" in row:
+                    raw = row["servings"].strip().replace("–", "-")
+                    try:
+                        lo, _, hi = raw.partition("-")
+                        minimum = int(lo) if raw else None
+                        maximum = int(hi or lo) if raw else None
+                        if raw and not 1 <= minimum <= maximum <= 10000:
+                            raise ValueError
+                    except ValueError:
+                        raise ValidationError("Enter a serving range such as 6-8, or leave it blank.")
+                    portion = {"servings_min": minimum, "servings_max": maximum}
+
                 normalized_rows.append(
                     {
+                        **portion,
                         "id": int(variant_id) if variant_id else None,
                         "name": name or "Standard",
                         "price": price,
@@ -132,13 +146,16 @@ class InventoryService:
             for row in normalized_rows:
                 variant = existing_by_id.get(row["id"]) if row["id"] else None
                 if variant is None:
-                    variant = ProductVariant(product_id=product.id)
+                    variant = ProductVariant(product_id=product.id, name=row["name"], price=row["price"])
                     db.session.add(variant)
                     db.session.flush()
 
                 variant.name = row["name"]
                 variant.price = row["price"]
                 variant.stock = row["stock"]
+                if "servings_min" in row:
+                    variant.servings_min = row["servings_min"]
+                    variant.servings_max = row["servings_max"]
 
                 if variant.id is not None:
                     submitted_ids.add(variant.id)

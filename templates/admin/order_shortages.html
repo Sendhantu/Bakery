@@ -1,0 +1,37 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Unavailable Items{% endblock %}
+{% block content %}
+  <h1 class="section-title mb-3">Unavailable items</h1>
+  {% for order, item, quote, error in rows %}
+  <article class="card mb-2">
+    <div class="card-body">
+      <h2>{{ item.product_name }} · {{ item.variant_name }} × {{ item.quantity }}</h2>
+      <a href="{{ url_for('admin.order_detail', order_id=order.id) }}">Order #{{ order.order_number }}</a>
+      {% if order.delivery_date %}<p class="text-sm text-muted">Due {{ order.delivery_date }} · {{ order.delivery_slot }}</p>{% endif %}
+      {% include 'shared/_personalized_order_item.html' %}
+      {% if quote %}
+      <dl class="checkout-breakdown-list mt-2">
+        {% if quote.alternative %}<div><dt>Approved replacement</dt><dd>{{ quote.alternative.product.name }} · {{ quote.alternative.name }}</dd></div>{% endif %}
+        <div><dt>Updated order total</dt><dd>₹{{ '%.2f'|format(quote.total) }}</dd></div>
+        {% if quote.gift_credit %}<div><dt>Gift-card credit</dt><dd>₹{{ '%.2f'|format(quote.gift_credit) }}</dd></div>{% endif %}
+        {% if quote.cash_refund %}<div><dt>Refund due to buyer</dt><dd>₹{{ '%.2f'|format(quote.cash_refund) }}</dd></div>{% endif %}
+      </dl>
+      <form class="mt-2" method="post" action="{{ url_for('admin.resolve_order_shortage', order_id=order.id, item_id=item.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="expected_version" value="{{ order.version }}">
+        {% if quote.cash_refund %}
+        <p class="text-sm mb-2">Send the refund through the original payment method, then record it here.</p>
+        <label class="form-group"><span class="form-label">Amount already refunded</span><input class="form-control" type="number" name="refunded_amount" min="0.01" step="0.01" required></label>
+        <label class="form-group"><span class="form-label">Refund transaction reference</span><input class="form-control" name="refund_reference" maxlength="100" required></label>
+        {% endif %}
+        <button class="btn btn-primary" type="submit">{{ 'Apply replacement' if quote.action == 'alternative' else ('Record item refund' if quote.paid else 'Remove item and update balance') }}</button>
+      </form>
+      {% else %}
+      <p class="mt-2 text-muted">{{ error }}</p>
+      {% endif %}
+    </div>
+  </article>
+  {% else %}
+  <p class="text-muted">There are no open shortages in your orders.</p>
+  {% endfor %}
+{% endblock %}

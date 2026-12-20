@@ -1,0 +1,191 @@
+{% extends "staff/base_staff.html" %}
+{% block title %}Walk-in POS{% endblock %}
+{% block content %}
+<div class="row g-4">
+    <div class="col-lg-8">
+        <div class="staff-card">
+            <div class="staff-card__header">
+                <div>
+                    <h2 class="h5 mb-0">Create Walk-in Bill</h2>
+                    <p class="text-muted mb-0 small">Select items and confirm sale details.</p>
+                </div>
+            </div>
+            <div class="staff-card__body">
+                <form method="POST" data-pos-sale-form>
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="cart_items" data-pos-cart-input value="">
+                    <div class="mb-3">
+                        <label class="form-label">Cart</label>
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle">
+                                <thead>
+                                    <tr>
+                                        <th>Item</th>
+                                        <th style="width:120px">Qty</th>
+                                        <th style="width:140px">Price</th>
+                                        <th style="width:120px">Total</th>
+                                        <th style="width:80px"></th>
+                                    </tr>
+                                </thead>
+                                <tbody data-pos-cart-lines></tbody>
+                                <tfoot>
+                                    <tr>
+                                        <td colspan="3" class="text-end fw-semibold">Subtotal</td>
+                                        <td class="fw-semibold" data-pos-subtotal>₹0.00</td>
+                                        <td></td>
+                                    </tr>
+                                    <tr>
+                                        <td colspan="3" class="text-end fw-semibold">GST</td>
+                                        <td class="fw-semibold" data-pos-gst>₹0.00</td>
+                                        <td></td>
+                                    </tr>
+                                    <tr>
+                                        <td colspan="3" class="text-end fw-bold">Grand Total</td>
+                                        <td class="fw-bold" data-pos-total aria-live="polite">₹0.00</td>
+                                        <td></td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+                        <div class="row g-2 align-items-end">
+                            <div class="col-md-6">
+                                <label class="form-label">Add Variant</label>
+                                <select class="form-select" data-pos-variant>
+                                    <option value="">Select variant</option>
+                                    {% for v in variants %}
+                                    <option value="{{ v.id }}" data-price="{{ '%.2f'|format(v.price) }}">{{ v.name }} (₹{{ '%.2f'|format(v.price) }})</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label">Qty</label>
+                                <input type="number" class="form-control" min="1" value="1" data-pos-qty>
+                            </div>
+                            <div class="col-md-3">
+                                <button type="button" class="btn btn-outline-primary w-100" data-pos-add><i class="fa-solid fa-plus"></i> Add</button>
+                            </div>
+                        </div>
+                    </div>
+                    <p class="small text-muted mt-2" data-pos-status role="status" aria-live="polite">Add at least one item to create a bill.</p>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label">Customer Name</label>
+                            <input type="text" class="form-control" name="customer_name" placeholder="Walk-in customer">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label">Phone</label>
+                            <input type="tel" class="form-control" name="customer_phone" placeholder="Optional">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label">Payment Mode</label>
+                            <select class="form-select" name="payment_mode">
+                                {% for pm in payment_modes %}
+                                <option value="{{ pm }}">{{ pm }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label">Order Status</label>
+                            <select class="form-select" name="sale_status">
+                                {% for st in sale_statuses %}
+                                <option value="{{ st }}">{{ st }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label">GST Source</label>
+                            <select class="form-select" name="gst_order_source">
+                                <option value="COUNTER_TAKEAWAY">COUNTER_TAKEAWAY</option>
+                                <option value="ECOMMERCE_SWIGGY">ECOMMERCE_SWIGGY</option>
+                                <option value="ECOMMERCE_ZOMATO">ECOMMERCE_ZOMATO</option>
+                            </select>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label">Special Note</label>
+                            <textarea class="form-control" name="special_note" rows="2" placeholder="Optional"></textarea>
+                        </div>
+                    </div>
+                    <div class="mt-4 d-flex justify-content-end gap-2">
+                        <button type="reset" class="btn btn-light">Clear</button>
+                        <button type="submit" class="btn btn-primary"><i class="fa-solid fa-file-invoice"></i> Create Bill</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-4">
+        <div class="staff-card">
+            <div class="staff-card__header">
+                <h2 class="h5 mb-0">Quick Actions</h2>
+            </div>
+            <div class="staff-card__body">
+                <a class="btn btn-outline-secondary w-100 mb-2" href="{{ url_for('staff.orders') }}"><i class="fa-solid fa-list"></i> View Walk-in Orders</a>
+                <small class="text-muted">Walk-in staff can only access orders created via this POS or orders scoped to their branch.</small>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  const form = document.querySelector('[data-pos-sale-form]');
+  const cartInput = document.querySelector('[data-pos-cart-input]');
+  const lines = document.querySelector('[data-pos-cart-lines]');
+  const variantSelect = document.querySelector('[data-pos-variant]');
+  const qtyInput = document.querySelector('[data-pos-qty]');
+  const addBtn = document.querySelector('[data-pos-add]');
+  const subtotalEl = document.querySelector('[data-pos-subtotal]');
+  const gstEl = document.querySelector('[data-pos-gst]');
+  const totalEl = document.querySelector('[data-pos-total]');
+  const statusEl = document.querySelector('[data-pos-status]');
+  const submitBtn = form.querySelector('button[type="submit"]');
+  const cart = [];
+  function format(n){ return '₹' + Number(n).toFixed(2); }
+  function recalc(){
+    let s=0; cart.forEach(i=>s+=i.price*i.qty);
+    const gst = s*0.05; // default 5% if needed; service computes actual; UI approx ok
+    subtotalEl.textContent=format(s); gstEl.textContent=format(gst); totalEl.textContent=format(s+gst);
+    cartInput.value = JSON.stringify(cart.map(i=>({variant_id:i.id, quantity:i.qty})));
+  }
+  addBtn.addEventListener('click', function(){
+    const id = variantSelect.value; const qty = parseInt(qtyInput.value||'1');
+    if(!id) { statusEl.textContent = 'Choose a product size before adding it.'; variantSelect.focus(); return; }
+    const opt = variantSelect.options[variantSelect.selectedIndex];
+    const price = parseFloat(opt.getAttribute('data-price')||'0');
+    const name = opt.text;
+    const ex = cart.find(c=>c.id==id);
+    if(ex){ ex.qty += qty; } else { cart.push({id, name, price, qty}); }
+    statusEl.textContent = name + ' added to the bill.';
+    render();
+  });
+  function render(){
+    lines.innerHTML='';
+    cart.forEach((item,idx)=>{
+      const tr=document.createElement('tr');
+      tr.innerHTML='<td>'+item.name+'</td><td><input type="number" class="form-control form-control-sm" min="1" value="'+item.qty+'" data-idx="'+idx+'"></td><td>'+format(item.price)+'</td><td>'+format(item.price*item.qty)+'</td><td><button class="btn btn-sm btn-link text-danger" data-rm="'+idx+'"><i class="fa-solid fa-trash"></i></button></td>';
+      lines.appendChild(tr);
+    });
+    lines.querySelectorAll('input[data-idx]').forEach(inp=>{
+      inp.addEventListener('change',function(){ const i=parseInt(this.getAttribute('data-idx')); cart[i].qty=Math.max(1,parseInt(this.value)||1); render(); recalc(); });
+    });
+    lines.querySelectorAll('button[data-rm]').forEach(btn=>{
+      btn.addEventListener('click',function(){ const i=parseInt(this.getAttribute('data-rm')); cart.splice(i,1); render(); recalc(); });
+    });
+    recalc();
+  }
+  form.addEventListener('submit', function(event){
+    if (!cart.length) {
+      event.preventDefault();
+      statusEl.textContent = 'Add at least one item before creating the bill.';
+      variantSelect.focus();
+      return;
+    }
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Creating bill…';
+  });
+  form.addEventListener('reset', function(){ cart.length=0; render(); statusEl.textContent = 'Cart cleared. Add at least one item to create a bill.'; });
+  render();
+});
+</script>
+{% endblock %}

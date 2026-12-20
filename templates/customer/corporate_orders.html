@@ -8,7 +8,7 @@
         <h1 class="section-title">Corporate Orders</h1>
         <p class="text-muted">Office meetings, gifting, bulk breakfasts, launches, hampers, branded cakes, and recurring pantry orders.</p>
       </div>
-      <a href="tel:{{ store_details.phone_tel }}" class="btn btn-outline btn-sm">Call Bakery</a>
+      <a href="{{ url_for('customer.bulk_gifting') }}" class="btn btn-primary">Start bulk gifting</a>
     </div>
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;align-items:start">

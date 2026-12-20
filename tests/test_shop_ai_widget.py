@@ -64,11 +64,11 @@ def test_products_page_renders_ai_widget_for_authenticated_customer(client):
     assert 'data-ai-authenticated="true"' in response.data.decode()
 
 
-def test_ai_widget_is_not_rendered_outside_products_page(client):
-    response = client.get("/")
-
-    assert response.status_code == 200
-    assert b"data-ai-shop-widget" not in response.data
+def test_ai_widget_renders_sitewide_on_customer_pages(client):
+    for path in ("/", "/products", "/cart"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert b"data-ai-shop-widget" in response.data
 
 
 def test_ai_widget_uses_shop_surface_for_auth_redirects(client):
@@ -78,6 +78,27 @@ def test_ai_widget_uses_shop_surface_for_auth_redirects(client):
     html = response.data.decode()
     assert "/auth/login?next=/products%23ai-shop-panel" in html
     assert "/auth/register?next=/products%23ai-shop-panel" in html
+
+
+def test_home_page_no_longer_renders_full_page_ai_panel(client):
+    sign_in(client)
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    html = response.data.decode()
+    assert "data-ai-chat" not in html
+    assert "home-ai-query" not in html
+    assert "data-ai-shop-widget" in html
+
+
+def test_ai_widget_header_and_tooltip(client):
+    response = client.get("/")
+
+    html = response.data.decode()
+    assert "SweetCrumbs AI" in html
+    assert "Your personal bakery assistant" in html
+    assert "Chat with our AI Bakery Assistant." in html
 
 
 # ────────────────────────────────────────

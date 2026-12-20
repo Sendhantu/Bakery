@@ -33,6 +33,36 @@
             </select>
           </div>
         </div>
+        <fieldset class="detail-card mb-3">
+          <legend>Celebration ordering</legend>
+          <input type="hidden" name="celebration_options" value="1">
+          <label class="form-group">
+            <span class="form-label">Cake message fields</span>
+            <select name="personalization_enabled" class="form-control">
+              {% for value, label in [('auto', 'Based on category'), ('yes', 'Allow cake messages'), ('no', 'Hide cake messages')] %}
+              <option value="{{ value }}" {% if product and ((product.personalization_enabled == true and value == 'yes') or (product.personalization_enabled == false and value == 'no')) %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <p><label><input type="checkbox" name="pastry_box_flavour" {% if product and product.pastry_box_flavour %}checked{% endif %}> Offer variants as celebration box flavours</label></p>
+          <p class="mb-2"><label><input type="checkbox" name="bulk_gift_box" {% if product and product.bulk_gift_box %}checked{% endif %}> Offer variants as bulk gift boxes</label></p>
+          {% set care = product.care_instructions if product and product.care_instructions else {} %}
+          {% for field in ['storage', 'serving', 'transport'] %}
+          <label class="form-group">
+            <span class="form-label">Approved {{ field }} instructions</span>
+            <textarea name="care_{{ field }}" class="form-control" maxlength="1200" rows="2">{{ care.get(field, '') }}</textarea>
+          </label>
+          {% endfor %}
+        {% if product %}<a class="btn btn-outline btn-sm mb-2" href="{{ url_for('admin.catalogue_preview', product_id=product.id) }}">Preview saved catalogue entry</a>{% endif %}
+        <div class="form-row">
+        {% for field, label in [('publish_on', 'Publish on'), ('retire_on', 'Retire on'), ('seasonal_from', 'Seasonal price starts'), ('seasonal_until', 'Seasonal price ends')] %}
+        <label class="form-group">{{ label }}<input type="date" class="form-control" name="{{ field }}" value="{{ product|attr(field) or '' if product else '' }}"></label>
+        {% endfor %}
+        <label class="form-group">Seasonal price (single-size products)<input type="number" step="0.01" min="0.01" class="form-control" name="seasonal_price" value="{{ product.seasonal_price or '' if product else '' }}"></label>
+        </div>
+        <label class="form-group">Production effort per item<input class="form-control" type="number" name="production_effort" min="1" max="1000" value="{{ product.production_effort or 1 if product else 1 }}" required></label>
+        <label class="form-group">Approved missed-pickup holding instructions<textarea class="form-control" name="pickup_holding_instructions" maxlength="1200">{{ product.pickup_holding_instructions or '' if product else '' }}</textarea></label>
+</fieldset>
         <div class="form-group"><label class="form-label">Occasion Tags (comma-separated)</label><input class="form-control" name="occasion_tags" value="{{ product.occasion_tags if product else '' }}" placeholder="birthday,wedding,anniversary"></div>
         <div class="form-group">
           <label class="form-label">Egg Type *</label>
@@ -77,6 +107,7 @@
               <input class="form-control" type="text" name="variant_name[]" value="{{ v.name }}" placeholder="e.g. 1 kg" required>
               <input class="form-control" type="number" name="variant_price[]" value="{{ v.price }}" step="0.01" required>
               <input class="form-control" type="number" name="variant_stock[]" value="{{ v.stock }}">
+              <input class="form-control" name="variant_servings[]" aria-label="Estimated servings, for example 6-8" placeholder="Serves e.g. 6-8" value="{{ (v.servings_min|string ~ '-' ~ v.servings_max|string) if v.servings_min else '' }}">
               <button type="button" class="btn btn-ghost remove-variant-btn" style="flex-shrink:0;color:var(--dusty-rose)">✕</button>
             </div>
             {% endfor %}
@@ -86,6 +117,7 @@
             <input class="form-control" type="text" name="variant_name[]" placeholder="e.g. 0.5 kg" required>
             <input class="form-control" type="number" name="variant_price[]" placeholder="Price" required>
             <input class="form-control" type="number" name="variant_stock[]" placeholder="Stock">
+            <input class="form-control" name="variant_servings[]" aria-label="Estimated servings, for example 6-8" placeholder="Serves e.g. 6-8">
             <button type="button" class="btn btn-ghost remove-variant-btn" style="flex-shrink:0;color:var(--dusty-rose)">✕</button>
           </div>
           {% endif %}
@@ -184,6 +216,7 @@
         <button type="submit" class="btn btn-primary btn-block btn-lg">
           {% if product %}Update Product{% else %}Add Product{% endif %}
         </button>
+        {% if not product %}<button class="btn btn-outline btn-block mt-1" type="submit" name="action" value="draft_preview">Save as draft and preview</button>{% endif %}
         <a href="{{ url_for('admin.products') }}" class="btn btn-ghost btn-block mt-1">Cancel</a>
       </div>
     </div>

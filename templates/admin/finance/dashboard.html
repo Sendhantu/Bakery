@@ -3,7 +3,6 @@
 {% block content %}
 {% set period_args = {'period': period, 'start_date': start_date, 'end_date': end_date} %}
 {% set section_args = {'period': period, 'start_date': start_date, 'end_date': end_date, 'section': active_finance_section} %}
-{% set total_units = dashboard.sales.units_sold|sum(attribute='units_sold') %}
 {% set vendor_total = namespace(value=0) %}
 {% for row in dashboard.vendor_spend %}
   {% set vendor_total.value = vendor_total.value + row.total_spend %}
@@ -14,12 +13,13 @@
 <div class="finance-page">
   <div class="finance-header">
     <div>
-      <h1>Finance Command Center</h1>
+      <h1>Finance</h1>
       <p>Sales performance, P&amp;L, ledgers, and tax estimates use one selected period.</p>
     </div>
     <div class="finance-header-actions">
-      <a href="{{ url_for('admin.finance_add_transaction') }}" class="btn btn-primary btn-sm">+ Record Transaction</a>
       <a href="{{ url_for('admin.finance_tax_rates') }}" class="btn btn-outline btn-sm">Tax Rates</a>
+      <a href="{{ url_for('admin.finance_export', report='dashboard', file_format='csv', **period_args) }}" class="btn btn-outline btn-sm">Export Report</a>
+      <a href="{{ url_for('admin.finance_add_transaction') }}" class="btn btn-primary btn-sm">+ Record Transaction</a>
     </div>
   </div>
 
@@ -53,48 +53,7 @@
           <span class="badge badge-brown">{{ selected_period.label }}: {{ start_date }} to {{ end_date }}</span>
         </div>
       </form>
-      <p class="finance-disclaimer">Record-keeping aid only. Financial year in India runs from 1 April to 31 March; review figures with your accountant before filing GST or ITR.</p>
     </div>
-  </section>
-
-  {% if not dashboard.consistency.matches %}
-  <div class="flash-msg flash-warning" style="margin-bottom:1rem">
-    <span>!</span>
-    <span>Revenue check needs review: orders {{ finance_money(dashboard.consistency.order_revenue) }} vs ledger {{ finance_money(dashboard.consistency.ledger_revenue) }}; missing sale ledger entries {{ dashboard.consistency.missing_count }}.</span>
-  </div>
-  {% endif %}
-
-  <section class="finance-summary">
-    <article class="finance-summary-card finance-summary-card--primary">
-      <span class="finance-summary-label">Revenue</span>
-      <strong>{{ finance_money(pnl.income) }}</strong>
-      <small>Sales {{ finance_money(pnl.sales_revenue) }} · Other {{ finance_money(pnl.other_income) }}</small>
-    </article>
-    <article class="finance-summary-card finance-summary-card--profit">
-      <span class="finance-summary-label">Net Profit</span>
-      <strong>{{ finance_money(pnl.net_profit) }}</strong>
-      <small>{% if margin is not none %}Margin {{ margin }}%{% else %}No revenue yet{% endif %}</small>
-    </article>
-    <article class="finance-summary-card finance-summary-card--expense">
-      <span class="finance-summary-label">Expenses</span>
-      <strong>{{ finance_money(pnl.expenses) }}</strong>
-      <small>{% if expense_ratio is not none %}{{ expense_ratio }}% of revenue{% else %}Awaiting revenue{% endif %}</small>
-    </article>
-    <article class="finance-summary-card finance-summary-card--tax">
-      <span class="finance-summary-label">GST / Tax Payable</span>
-      <strong>{{ finance_money(gst.net_gst_liability) }}</strong>
-      <small>TDS withheld {{ finance_money(dashboard.tds.tds_withheld) }}</small>
-    </article>
-    <article class="finance-summary-card">
-      <span class="finance-summary-label">Sales</span>
-      <strong>{{ total_units }}</strong>
-      <small>Units sold in selected period</small>
-    </article>
-    <article class="finance-summary-card">
-      <span class="finance-summary-label">Purchases</span>
-      <strong>{{ finance_money(vendor_total.value) }}</strong>
-      <small>{{ dashboard.vendor_spend|length }} vendor{{ '' if dashboard.vendor_spend|length == 1 else 's' }} tracked</small>
-    </article>
   </section>
 
   <nav class="finance-section-nav" aria-label="Finance sections">
@@ -104,7 +63,34 @@
   </nav>
 
   <section class="finance-section-panel">
-    {% if active_finance_section == 'sales-tax' %}
+    {% if active_finance_section == 'summary' %}
+      <div class="finance-section-heading">
+        <div>
+          <span>Summary</span>
+          <h2>Key Financial Summary</h2>
+        </div>
+      </div>
+      <section class="finance-summary-grid" aria-label="Key financial summary">
+        {% for card in finance_summary_cards %}
+        <article class="finance-summary-card">
+          <div class="finance-summary-card-heading">
+            <i class="fa-solid {{ card.icon }}" aria-hidden="true"></i>
+            <h3>{{ card.title }}</h3>
+          </div>
+          <strong class="finance-summary-value">{{ card.value }}</strong>
+          <div class="finance-summary-comparison">
+            {% if card.change is not none %}
+              <span>{% if card.change > 0 %}↑ {{ card.change }}%{% elif card.change < 0 %}↓ {{ card.change|abs }}%{% else %}0.0%{% endif %}</span>
+            {% else %}
+              <span>—</span>
+            {% endif %}
+            <span>vs last period</span>
+          </div>
+          <a class="finance-summary-link" href="{{ url_for('admin.finance_dashboard', section=card.section, **period_args) }}">View Details <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
+        </article>
+        {% endfor %}
+      </section>
+    {% elif active_finance_section == 'sales-tax' %}
       <div class="finance-section-heading">
         <div>
           <span>Sales Tax</span>
@@ -233,9 +219,9 @@
           <tbody>
             {% for txn in transactions %}
             <tr>
-              <td class="text-center text-sm">{{ txn.created_at.strftime('%d %b %Y') }}</td>
-              <td><span class="badge {% if txn.transaction_type == 'income' %}badge-green{% else %}badge-orange{% endif %}">{{ txn.transaction_type }}</span></td>
-              <td>{{ txn.category.label if txn.category else '—' }}</td>
+              <td class="text-center text-sm">{{ txn.date.strftime('%d %b %Y') }}</td>
+              <td><span class="badge {% if txn.transaction_type == 'income' %}badge-green{% else %}badge-orange{% endif %}">{{ txn.type_label }}</span></td>
+              <td>{{ txn.category_label }}</td>
               <td class="text-right" style="font-weight:600">{{ finance_money(txn.amount) }}</td>
               <td class="text-sm text-muted">{{ txn.store_location or '—' }}</td>
               <td class="text-sm">{{ txn.description or '—' }}</td>
@@ -280,16 +266,29 @@
         </table>
       </div>
     {% else %}
-      <div class="finance-section-heading">
+      {% if not dashboard.consistency.matches %}
+      <div class="flash-msg flash-warning" style="margin-bottom:1rem">
+        <span>!</span>
+        <span>Revenue check needs review: orders {{ finance_money(dashboard.consistency.order_revenue) }} vs ledger {{ finance_money(dashboard.consistency.ledger_revenue) }}; missing sale ledger entries {{ dashboard.consistency.missing_count }}.</span>
+      </div>
+      {% endif %}
+      <div class="finance-section-heading finance-section-heading--overview">
         <div>
-          <span>Profit &amp; Loss</span>
-          <h2>Income, expenses, product, and store performance</h2>
+          <span>Overview</span>
+          <h2>Financial Overview</h2>
         </div>
         <div class="flex gap-2 flex-wrap">
           <a href="{{ url_for('admin.finance_export', report='pnl', file_format='csv', **period_args) }}" class="btn btn-outline btn-sm">P&amp;L CSV</a>
           <a href="{{ url_for('admin.finance_export', report='products', file_format='csv', **period_args) }}" class="btn btn-outline btn-sm">Products CSV</a>
           <a href="{{ url_for('admin.finance_export', report='stores', file_format='csv', **period_args) }}" class="btn btn-outline btn-sm">Stores CSV</a>
         </div>
+      </div>
+      <div class="finance-overview-grid">
+        <div><span><i class="fa-solid fa-chart-line" aria-hidden="true"></i>Revenue</span><strong>{{ finance_money(pnl.income) }}</strong></div>
+        <div><span><i class="fa-solid fa-basket-shopping" aria-hidden="true"></i>Purchases</span><strong>{{ finance_money(period_summary.purchases) }}</strong></div>
+        <div><span><i class="fa-solid fa-receipt" aria-hidden="true"></i>Operating Expenses</span><strong>{{ finance_money(pnl.expenses) }}</strong></div>
+        <div><span><i class="fa-solid fa-file-invoice-dollar" aria-hidden="true"></i>GST / Tax Payable</span><strong>{{ finance_money(gst.net_gst_liability) }}</strong></div>
+        <div><span><i class="fa-solid fa-chart-pie" aria-hidden="true"></i>Net Profit</span><strong>{{ finance_money(pnl.net_profit) }}</strong></div>
       </div>
       <div class="finance-breakdown-grid">
         <section>

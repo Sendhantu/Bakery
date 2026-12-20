@@ -1,0 +1,427 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Personnel — Admin{% endblock %}
+{% block content %}
+<section class="agents-page delivery-personnel-page">
+  <div class="agents-header">
+    <div class="agents-header-copy">
+      <span class="portal-auth-kicker agents-kicker">Delivery Management</span>
+      <h1 class="section-title agents-title">Delivery Personnel</h1>
+      <p class="agents-subtitle">Manage riders, availability, workload, branch assignment and cash position.</p>
+    </div>
+    <div class="agents-header-actions">
+      <a href="{{ url_for('admin.agents') }}" class="btn btn-outline agents-secondary-btn">Manage Rider Accounts</a>
+      {% if can_admin_owner %}
+      <button type="button" class="btn btn-primary agents-create-btn" data-agent-create>
+        <span class="material-symbols-outlined" aria-hidden="true">add</span>
+        Add Rider
+      </button>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="stat-grid agents-summary">
+    <div class="stat-card brown">
+      <div class="stat-value">{{ stats.total }}</div>
+      <div class="stat-label">Total Riders</div>
+    </div>
+    <div class="stat-card green">
+      <div class="stat-value">{{ stats.active }}</div>
+      <div class="stat-label">Active Accounts</div>
+    </div>
+    <div class="stat-card orange">
+      <div class="stat-value">{{ stats.busy }}</div>
+      <div class="stat-label">On Delivery</div>
+    </div>
+    <div class="stat-card rose">
+      <div class="stat-value">{{ stats.available }}</div>
+      <div class="stat-label">Available</div>
+    </div>
+  </div>
+
+  <div class="card agents-section">
+    <div class="card-header">Roster</div>
+    <div class="table-wrap">
+      <table class="agents-table">
+        <thead>
+          <tr>
+            <th>Rider</th>
+            <th>Contact</th>
+            <th>Branch</th>
+            <th>Status</th>
+            <th class="agents-th-num">Open</th>
+            <th class="agents-th-num">Completed</th>
+            <th>Cash</th>
+            <th class="agents-th-actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for agent in agents %}
+          {%- if not agent.user or not agent.user.is_active -%}
+            {%- set status_kind = 'offline' -%}
+          {%- elif agent.open_delivery_count -%}
+            {%- set status_kind = 'on_delivery' -%}
+          {%- elif not agent.availability -%}
+            {%- set status_kind = 'busy' -%}
+          {%- else -%}
+            {%- set status_kind = 'available' -%}
+          {%- endif -%}
+          {%- set action_status = 'offline' if (not agent.user or not agent.user.is_active) else ('busy' if not agent.availability else 'available') -%}
+          <tr>
+            <td>
+              <div class="agents-rider-name">{{ agent.name }}</div>
+            </td>
+            <td>
+              <div class="agents-rider-phone">{{ agent.phone or '-' }}</div>
+            </td>
+            <td>
+              {% if agent.branch %}
+              <span class="badge badge-blue">{{ agent.branch.name }}</span>
+              {% else %}
+              <span class="badge">Unassigned</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if status_kind == 'offline' %}
+              <span class="badge badge-red">● Offline</span>
+              {% elif status_kind == 'on_delivery' %}
+              <span class="badge badge-orange">● On Delivery</span>
+              {% elif status_kind == 'busy' %}
+              <span class="badge badge-purple">● Busy</span>
+              {% else %}
+              <span class="badge badge-green">● Available</span>
+              {% endif %}
+            </td>
+            <td class="agents-cell-num">{{ agent.open_delivery_count }}</td>
+            <td class="agents-cell-num">{{ agent.completed_delivery_count }}</td>
+            <td>
+              <a href="{{ url_for('admin.delivery_cash_ledger', agent_id=agent.id) }}" class="badge {% if agent.cash_balance > 0 %}badge-orange{% else %}badge-green{% endif %}">
+                ₹{{ '%.0f'|format(agent.cash_balance or 0) }}
+              </a>
+            </td>
+            <td>
+              <div class="agents-actions">
+                <button type="button" class="agent-menu-btn" aria-haspopup="true" aria-expanded="false" aria-label="Actions for {{ agent.name }}"
+                  data-id="{{ agent.id }}"
+                  data-name="{{ agent.name }}"
+                  data-phone="{{ agent.phone or '' }}"
+                  data-branch="{{ agent.branch_id or '' }}"
+                  data-status="{{ action_status }}"
+                  data-view-url="{{ url_for('admin.delivery_history', agent_id=agent.id) }}"
+                  data-cash-url="{{ url_for('admin.delivery_cash_ledger', agent_id=agent.id) }}"
+                  data-edit-url="{{ url_for('admin.edit_personnel_agent', agent_id=agent.id) }}"
+                  data-status-url="{{ url_for('admin.change_personnel_agent_status', agent_id=agent.id) }}"
+                  data-branch-url="{{ url_for('admin.assign_personnel_agent_branch', agent_id=agent.id) }}">⋯</button>
+              </div>
+            </td>
+          </tr>
+          {% else %}
+          <tr>
+            <td colspan="8" class="text-center text-muted">No delivery personnel found.</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<div id="agent-action-menu" class="agent-menu" hidden>
+  <a href="#" data-action="view" class="agent-menu-item">
+    <span class="material-symbols-outlined" aria-hidden="true">visibility</span>View Details
+  </a>
+  <a href="#" data-action="cash" class="agent-menu-item">
+    <span class="material-symbols-outlined" aria-hidden="true">payments</span>Cash Ledger
+  </a>
+  {% if can_admin_owner %}
+  <div class="agent-menu-sep"></div>
+  <button type="button" data-action="edit" class="agent-menu-item">
+    <span class="material-symbols-outlined" aria-hidden="true">edit</span>Edit Rider
+  </button>
+  <button type="button" data-action="status" class="agent-menu-item">
+    <span class="material-symbols-outlined" aria-hidden="true">swap_horiz</span>Change Status
+  </button>
+  <button type="button" data-action="branch" class="agent-menu-item">
+    <span class="material-symbols-outlined" aria-hidden="true">storefront</span>Assign Branch
+  </button>
+  {% endif %}
+</div>
+
+{% if can_admin_owner %}
+<div id="add-agent-modal" class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="add-agent-modal-title">
+  <div class="agent-modal-backdrop" data-modal-close></div>
+  <div class="agent-modal-dialog" role="document">
+    <div class="agent-modal-header">
+      <h3 id="add-agent-modal-title" class="agent-modal-title">Add Rider</h3>
+      <button type="button" class="agent-modal-close" data-modal-close aria-label="Close">&times;</button>
+    </div>
+    <div class="agent-modal-body">
+      <form method="POST" action="{{ url_for('admin.add_agent') }}">
+        <input type="hidden" name="next" value="{{ url_for('admin.delivery_personnel') }}">
+        <div class="agent-fields">
+          <div class="form-group">
+            <label class="form-label">Rider Name *</label>
+            <input class="form-control" name="name" required placeholder="Rider full name">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Phone Number *</label>
+            <input class="form-control" name="phone" required placeholder="+91 9XXXXXXXXX">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Email / Login *</label>
+            <input class="form-control" type="email" name="email" required placeholder="rider@bakery.com">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Temporary Password *</label>
+            <input class="form-control" type="text" name="password" required minlength="8" placeholder="At least 8 characters">
+          </div>
+        </div>
+        <p class="text-sm text-muted agent-modal-hint">The rider is activated and assigned to your current branch scope on creation. Share the temporary password and ask them to change it after signing in.</p>
+        <div class="agent-modal-actions">
+          <button type="button" class="btn btn-outline" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Add Rider</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div id="edit-agent-modal" class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="edit-agent-modal-title">
+  <div class="agent-modal-backdrop" data-modal-close></div>
+  <div class="agent-modal-dialog" role="document">
+    <div class="agent-modal-header">
+      <h3 id="edit-agent-modal-title" class="agent-modal-title">Edit Rider</h3>
+      <button type="button" class="agent-modal-close" data-modal-close aria-label="Close">&times;</button>
+    </div>
+    <div class="agent-modal-body">
+      <form id="edit-agent-form" method="POST">
+        <div class="agent-fields">
+          <div class="form-group">
+            <label class="form-label">Rider Name *</label>
+            <input class="form-control" name="name" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Phone *</label>
+            <input class="form-control" name="phone" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Branch</label>
+            <select class="form-control" name="branch_id">
+              {% for branch in branches %}<option value="{{ branch.id }}">{{ branch.name }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Status</label>
+            <select class="form-control" name="status" data-edit-status disabled>
+              <option value="available">Available</option>
+              <option value="busy">Busy</option>
+              <option value="offline">Offline</option>
+            </select>
+          </div>
+        </div>
+        <p class="text-sm text-muted agent-modal-hint">Branch and status changes are applied immediately after saving.</p>
+        <div class="agent-modal-actions">
+          <button type="button" class="btn btn-outline" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div id="change-agent-status-modal" class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="change-agent-status-title">
+  <div class="agent-modal-backdrop" data-modal-close></div>
+  <div class="agent-modal-dialog" role="document">
+    <div class="agent-modal-header">
+      <h3 id="change-agent-status-title" class="agent-modal-title">Change Rider Status</h3>
+      <button type="button" class="agent-modal-close" data-modal-close aria-label="Close">&times;</button>
+    </div>
+    <div class="agent-modal-body">
+      <form id="change-agent-status-form" method="POST">
+        <div class="form-group">
+          <label class="form-label">Status</label>
+          <select class="form-control" name="status">
+            <option value="available">Available</option>
+            <option value="busy">Busy</option>
+            <option value="offline">Offline</option>
+          </select>
+        </div>
+        <p id="change-agent-status-hint" class="text-sm text-muted agent-modal-hint"></p>
+        <div class="agent-modal-actions">
+          <button type="button" class="btn btn-outline" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Update Status</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div id="assign-agent-branch-modal" class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="assign-agent-branch-title">
+  <div class="agent-modal-backdrop" data-modal-close></div>
+  <div class="agent-modal-dialog" role="document">
+    <div class="agent-modal-header">
+      <h3 id="assign-agent-branch-title" class="agent-modal-title">Assign Branch</h3>
+      <button type="button" class="agent-modal-close" data-modal-close aria-label="Close">&times;</button>
+    </div>
+    <div class="agent-modal-body">
+      <form id="assign-agent-branch-form" method="POST">
+        <div class="form-group">
+          <label class="form-label">Branch</label>
+          <select class="form-control" name="branch_id">
+            {% if admin_data_scope_global %}<option value="">Unassigned</option>{% endif %}
+            {% for branch in branches %}<option value="{{ branch.id }}">{{ branch.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <p id="assign-agent-branch-hint" class="text-sm text-muted agent-modal-hint"></p>
+        <div class="agent-modal-actions">
+          <button type="button" class="btn btn-outline" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Branch</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  if (window.__personnelPageBound === '1') return;
+  window.__personnelPageBound = '1';
+  var menu = document.getElementById('agent-action-menu');
+  var currentBtn = null;
+
+  function openModal(id) {
+    var m = document.getElementById(id);
+    if (!m) return;
+    m.classList.add('is-open');
+    document.body.classList.add('no-scroll');
+    var first = m.querySelector('input:not([type=hidden]), select');
+    if (first && first.focus) first.focus();
+  }
+  function closeModal(m) {
+    m.classList.remove('is-open');
+    document.body.classList.remove('no-scroll');
+  }
+
+  document.addEventListener('click', function (e) {
+    var closeBtn = e.target.closest('[data-modal-close]');
+    var modal = e.target.closest('.agent-modal');
+    if (closeBtn && modal) { closeModal(modal); return; }
+    if (e.target.classList && e.target.classList.contains('agent-modal')) { closeModal(e.target); return; }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var open = document.querySelector('.agent-modal.is-open');
+    if (open) {
+      e.preventDefault();
+      closeModal(open);
+      if (currentBtn && currentBtn.focus) currentBtn.focus();
+      return;
+    }
+    if (menu && !menu.hidden) hideMenu();
+  });
+
+  function hideMenu() {
+    if (!menu) return;
+    menu.hidden = true;
+    if (currentBtn) currentBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function showMenu(btn) {
+    currentBtn = btn;
+    var rect = btn.getBoundingClientRect();
+    menu.style.visibility = 'hidden';
+    menu.hidden = false;
+    var mw = menu.offsetWidth;
+    var mh = menu.offsetHeight;
+    var left = Math.max(8, Math.min(rect.right - mw, window.innerWidth - mw - 8));
+    var top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - mh - 8));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    menu.style.visibility = 'visible';
+    btn.setAttribute('aria-expanded', 'true');
+  }
+
+  function onMenuBtn(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var btn = e.currentTarget;
+    if (!menu.hidden && currentBtn === btn) { hideMenu(); return; }
+    showMenu(btn);
+  }
+
+  menu.addEventListener('click', function (e) {
+    var item = e.target.closest('.agent-menu-item');
+    if (!item || !currentBtn) return;
+    var action = item.getAttribute('data-action');
+    var btn = currentBtn;
+    if (action === 'view' || action === 'cash') {
+      hideMenu();
+      window.location.href = btn.getAttribute(action === 'view' ? 'data-view-url' : 'data-cash-url');
+      return;
+    }
+    if (action === 'edit') {
+      var editForm = document.getElementById('edit-agent-form');
+      var editModal = document.getElementById('edit-agent-modal');
+      if (editForm && btn.dataset.editUrl) {
+        editForm.action = btn.dataset.editUrl;
+        editForm.querySelector('input[name="name"]').value = btn.dataset.name || '';
+        editForm.querySelector('input[name="phone"]').value = btn.dataset.phone || '';
+        var branchSel = editForm.querySelector('select[name="branch_id"]');
+        if (btn.dataset.branch) {
+          branchSel.value = btn.dataset.branch;
+          if (branchSel.value !== btn.dataset.branch) branchSel.appendChild(new Option(btn.dataset.branch, btn.dataset.branch));
+        } else {
+          branchSel.value = '';
+          if (branchSel.selectedIndex === -1 && !branchSel.querySelector('option[value=""]')) branchSel.insertBefore(new Option('Unassigned', ''), branchSel.firstChild);
+        }
+        var statusSel = editForm.querySelector('[data-edit-status]');
+        statusSel.value = btn.dataset.status || 'available';
+        hideMenu();
+        if (editModal) openModal('edit-agent-modal');
+      }
+      return;
+    }
+    if (action === 'status') {
+      var statusForm = document.getElementById('change-agent-status-form');
+      if (statusForm && btn.dataset.statusUrl) {
+        statusForm.action = btn.dataset.statusUrl;
+        statusForm.querySelector('select[name="status"]').value = btn.dataset.status || 'available';
+        document.getElementById('change-agent-status-hint').textContent = 'Set ' + (btn.dataset.name || 'this rider') + ' to a new status.';
+        hideMenu();
+        openModal('change-agent-status-modal');
+      }
+      return;
+    }
+    if (action === 'branch') {
+      var branchForm = document.getElementById('assign-agent-branch-form');
+      if (branchForm && btn.dataset.branchUrl) {
+        branchForm.action = btn.dataset.branchUrl;
+        branchForm.querySelector('select[name="branch_id"]').value = btn.dataset.branch || '';
+        document.getElementById('assign-agent-branch-hint').textContent = 'Assign ' + (btn.dataset.name || 'this rider') + ' to a branch.';
+        hideMenu();
+        openModal('assign-agent-branch-modal');
+      }
+    }
+  });
+
+  function init() {
+    menu = menu || document.getElementById('agent-action-menu');
+    var buttons = document.querySelectorAll('.agent-menu-btn');
+    buttons.forEach(function (b) { b.addEventListener('click', onMenuBtn); });
+    document.querySelectorAll('[data-agent-create]').forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.preventDefault();
+        openModal('add-agent-modal');
+      });
+    });
+    var wrap = document.querySelector('.agents-page .table-wrap');
+    if (wrap && menu) wrap.addEventListener('scroll', function () { if (!menu.hidden) hideMenu(); });
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+  document.addEventListener('sweetcrumbs:admin-page-loaded', init);
+})();
+</script>
+{% endblock %}

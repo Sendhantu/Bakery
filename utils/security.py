@@ -32,10 +32,13 @@ def apply_security_headers(response, app):
             "max-age=63072000; includeSubDomains; preload",
         )
     if app.config.get("CONTENT_SECURITY_POLICY"):
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            app.config["CONTENT_SECURITY_POLICY"],
-        )
+        csp = app.config["CONTENT_SECURITY_POLICY"]
+        if (
+            app.config.get("ENV") == "production"
+            and "upgrade-insecure-requests" not in csp
+        ):
+            csp = f"{csp.rstrip('; ')}; upgrade-insecure-requests"
+        response.headers.setdefault("Content-Security-Policy", csp)
     return response
 
 

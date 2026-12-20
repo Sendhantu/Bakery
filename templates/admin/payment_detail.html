@@ -1,0 +1,52 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Payment #{{ payment.id }} — Admin{% endblock %}
+{% block content %}
+<section class="admin-workspace">
+  <div class="admin-page-heading">
+    <div>
+      <a class="btn btn-outline btn-sm admin-back-link" href="{{ url_for('admin.payments') }}" data-admin-back>
+        <span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>
+        Back
+      </a>
+      <p class="admin-breadcrumb"><a href="{{ url_for('admin.payments') }}">Payments</a> <span>/</span> #{{ payment.id }}</p>
+      <h1>Payment details</h1>
+      <p>Payment record #{{ payment.id }}</p>
+    </div>
+    <a class="btn btn-outline" href="{{ url_for('admin.order_detail', order_id=order.id) }}">Open Order 360°</a>
+  </div>
+  <section class="admin-panel">
+    <div class="admin-panel-heading"><h2>Payment information</h2><span class="admin-status-badge" data-status="{{ payment.status|lower }}">{{ (payment.status or 'UNKNOWN')|replace('_', ' ')|title }}</span></div>
+    <dl class="admin-detail-grid">
+      <div><dt>Payment ID</dt><dd>#{{ payment.id }}</dd></div>
+      <div><dt>Order</dt><dd><a href="{{ url_for('admin.order_detail', order_id=order.id) }}">{{ order.order_number }}</a></dd></div>
+      <div><dt>Customer</dt><dd>{{ order.customer.name if order.customer else 'Guest' }}</dd></div>
+      <div><dt>Amount</dt><dd>₹{{ '%.2f'|format(payment.amount or 0) }}</dd></div>
+      <div><dt>Method</dt><dd>{{ payment.method or order.payment_method or '—' }}</dd></div>
+      <div><dt>Gateway</dt><dd>{{ payment.gateway_name or '—' }}</dd></div>
+      <div><dt>Transaction ID</dt><dd>{{ payment.transaction_id or '—' }}</dd></div>
+      <div><dt>Branch</dt><dd>{{ order.branch.name if order.branch else '—' }}</dd></div>
+      <div><dt>Created</dt><dd>{{ payment.created_at.strftime('%d %b %Y, %I:%M %p') if payment.created_at else '—' }}</dd></div>
+      <div><dt>Updated</dt><dd>{{ payment.updated_at.strftime('%d %b %Y, %I:%M %p') if payment.updated_at else '—' }}</dd></div>
+      {% if payment.failure_reason %}<div><dt>Failure reason</dt><dd>{{ payment.failure_reason }}</dd></div>{% endif %}
+    </dl>
+  </section>
+  <section class="admin-panel">
+    <div class="admin-panel-heading"><h2>Payment history</h2><span>{{ transitions|length }} events</span></div>
+    <div class="admin-history-list">
+      {% for event in transitions %}
+      <article><strong>{{ event.previous_state|replace('_', ' ')|title }} <span aria-hidden="true">→</span> {{ event.next_state|replace('_', ' ')|title }}</strong><time>{{ event.created_at.strftime('%d %b %Y, %I:%M %p') if event.created_at else '—' }}</time>{% if event.reason %}<p>{{ event.reason }}</p>{% endif %}</article>
+      {% else %}<p class="admin-empty-state">No payment status history recorded.</p>{% endfor %}
+    </div>
+  </section>
+  {% if related_refunds %}
+  <section class="admin-panel">
+    <div class="admin-panel-heading"><h2>Related refunds</h2></div>
+    <div class="admin-related-list">
+      {% for refund in related_refunds %}
+      <a href="{{ url_for('admin.refund_detail', refund_id=refund.id) }}">Refund #{{ refund.id }} <span>₹{{ '%.2f'|format(refund.amount or 0) }} · {{ (refund.status or 'UNKNOWN')|title }}</span></a>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+</section>
+{% endblock %}

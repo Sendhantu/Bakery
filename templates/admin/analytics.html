@@ -2,66 +2,80 @@
 {% block title %}Analytics — Admin{% endblock %}
 
 {% block content %}
-<div class="flex justify-between items-center mb-4 gap-2 flex-wrap">
+<div class="flex justify-between items-center mb-3 gap-2 flex-wrap">
   <div>
-    <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown);margin-bottom:0.2rem">Analytics</h1>
-    <p class="text-muted text-sm">Revenue uses delivered and paid orders only; timestamps are grouped from stored UTC order times.</p>
+    <h1 style="font-family:var(--font-display);font-size:1.75rem;color:var(--brown);margin-bottom:0.25rem">Analytics</h1>
+    <p class="text-muted text-sm" style="margin-bottom:0">Revenue uses delivered and paid orders only; timestamps are grouped from stored UTC order times.</p>
   </div>
   <div class="flex gap-2 flex-wrap" data-analytics-period-tabs>
     {% for period, label in period_labels.items() %}
-    <button type="button" class="btn btn-sm {% if period == selected_period %}btn-primary{% else %}btn-ghost{% endif %}" data-analytics-period="{{ period }}">
+    <a href="{{ url_for('admin.analytics', period=period) }}" class="btn btn-sm {% if period == selected_period %}btn-primary{% else %}btn-ghost{% endif %}" data-analytics-period="{{ period }}" aria-pressed="{{ 'true' if period == selected_period else 'false' }}">
       {{ label }}
-    </button>
+    </a>
     {% endfor %}
+    <div class="analytics-custom-filter" data-analytics-custom-filter>
+      <button type="button" class="btn btn-sm {% if selected_period == 'custom' %}btn-primary{% else %}btn-ghost{% endif %}" data-analytics-custom-toggle aria-expanded="false" aria-controls="analytics-custom-popover" aria-pressed="{{ 'true' if selected_period == 'custom' else 'false' }}">
+        <span class="icon material-symbols-outlined" aria-hidden="true">calendar_month</span> Date
+      </button>
+      <div class="analytics-custom-popover" id="analytics-custom-popover" data-analytics-custom-popover hidden>
+        <form data-analytics-custom-form novalidate>
+          <h2>Custom Date Filter</h2>
+          <label for="analytics-from-date">From</label>
+          <input id="analytics-from-date" name="from" type="date" value="{{ selected_start_date }}" required>
+          <label for="analytics-to-date">To</label>
+          <input id="analytics-to-date" name="to" type="date" value="{{ selected_end_date }}" required>
+          <p class="analytics-date-error" data-analytics-date-error role="alert" hidden></p>
+          <div class="analytics-custom-actions">
+            <button type="button" class="btn btn-sm btn-ghost" data-analytics-clear>Clear</button>
+            <button type="submit" class="btn btn-sm btn-primary">Apply Filter</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 </div>
 
-<div class="stat-grid" style="margin-bottom:1.5rem">
-  {% for card in revenue_cards %}
-  <div class="stat-card {% if loop.index is odd %}green{% else %}orange{% endif %}" data-revenue-card="{{ card.period }}">
-    <span class="stat-icon">₹</span>
-    <div class="stat-value" data-revenue-value="{{ card.period }}">₹{{ '{:,.0f}'.format(card.revenue) }}</div>
-    <div class="stat-label">{{ card.label }} Revenue</div>
+<div class="analytics-data-area" data-analytics-data-area data-analytics-payload="{{ selected_payload|tojson }}">
+<div class="stat-grid analytics-stat-grid">
+  {% for card in kpi_cards %}
+  <div class="stat-card {% if loop.index is odd %}green{% else %}orange{% endif %}" data-kpi-card="{{ card.key }}">
+    <div class="stat-value" data-kpi-value="{{ card.key }}">{{ card.value }}</div>
+    <div class="stat-label" data-kpi-label="{{ card.key }}">{{ card.label }}</div>
   </div>
   {% endfor %}
 </div>
 
-<div class="stat-grid" style="margin-bottom:1.5rem">
+<div class="stat-grid analytics-stat-grid">
   <div class="stat-card green"><div class="stat-value" data-conversion-card="page_views">{{ selected_payload.conversion.page_views }}</div><div class="stat-label">Visitors / Page Views</div></div>
   <div class="stat-card orange"><div class="stat-value" data-conversion-card="add_to_cart">{{ selected_payload.conversion.add_to_cart }}</div><div class="stat-label">Add to Cart</div></div>
   <div class="stat-card green"><div class="stat-value" data-conversion-card="purchase_conversion_rate">{{ selected_payload.conversion.purchase_conversion_rate }}%</div><div class="stat-label">Purchase Conversion</div></div>
   <div class="stat-card orange"><div class="stat-value" data-conversion-card="qr_menu_scans">{{ selected_payload.conversion.qr_menu_scans }}</div><div class="stat-label">QR Menu Scans</div></div>
 </div>
 
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem;margin-bottom:1.5rem">
-  {% for period, label in period_labels.items() %}
-  {% set sellers = best_sellers[period] %}
-  <div class="card" data-best-seller-card="{{ period }}">
-    <div class="card-header">{{ label }} Best Sellers</div>
-    <div class="card-body" style="display:flex;flex-direction:column;gap:0.85rem">
-      <div>
-        <div class="text-sm text-muted">By Units</div>
-        <div style="font-weight:700;color:var(--brown)" data-best-seller-units-name="{{ period }}">
-          {{ sellers.by_units.product_name if sellers.by_units else 'No paid sales yet' }}
-        </div>
-        <div class="text-sm text-muted">
-          <span data-best-seller-units-count="{{ period }}">{{ sellers.by_units.units_sold if sellers.by_units else 0 }}</span> units ·
-          <span data-best-seller-units-revenue="{{ period }}">₹{{ '{:,.0f}'.format(sellers.by_units.revenue if sellers.by_units else 0) }}</span>
-        </div>
+<div class="card analytics-best-sellers-card">
+  <div class="card-header" data-best-seller-label>{{ selected_period_label }} Best Sellers</div>
+  <div class="card-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0.75rem">
+    <div>
+      <div class="text-sm text-muted">By Units</div>
+      <div style="font-weight:700;color:var(--brown)" data-best-seller-units-name>
+        {{ best_sellers.by_units.product_name if best_sellers.by_units else 'No paid sales yet' }}
       </div>
-      <div>
-        <div class="text-sm text-muted">By Revenue</div>
-        <div style="font-weight:700;color:var(--brown)" data-best-seller-revenue-name="{{ period }}">
-          {{ sellers.by_revenue.product_name if sellers.by_revenue else 'No paid sales yet' }}
-        </div>
-        <div class="text-sm text-muted">
-          <span data-best-seller-revenue-count="{{ period }}">{{ sellers.by_revenue.units_sold if sellers.by_revenue else 0 }}</span> units ·
-          <span data-best-seller-revenue-total="{{ period }}">₹{{ '{:,.0f}'.format(sellers.by_revenue.revenue if sellers.by_revenue else 0) }}</span>
-        </div>
+      <div class="text-sm text-muted">
+        <span data-best-seller-units-count>{{ best_sellers.by_units.units_sold if best_sellers.by_units else 0 }}</span> units ·
+        <span data-best-seller-units-revenue>₹{{ '{:,.0f}'.format(best_sellers.by_units.revenue if best_sellers.by_units else 0) }}</span>
+      </div>
+    </div>
+    <div>
+      <div class="text-sm text-muted">By Revenue</div>
+      <div style="font-weight:700;color:var(--brown)" data-best-seller-revenue-name>
+        {{ best_sellers.by_revenue.product_name if best_sellers.by_revenue else 'No paid sales yet' }}
+      </div>
+      <div class="text-sm text-muted">
+        <span data-best-seller-revenue-count>{{ best_sellers.by_revenue.units_sold if best_sellers.by_revenue else 0 }}</span> units ·
+        <span data-best-seller-revenue-total>₹{{ '{:,.0f}'.format(best_sellers.by_revenue.revenue if best_sellers.by_revenue else 0) }}</span>
       </div>
     </div>
   </div>
-  {% endfor %}
 </div>
 
 <div style="display:grid;grid-template-columns:minmax(0,1.45fr) minmax(320px,0.85fr);gap:1.5rem;align-items:start">
@@ -69,7 +83,7 @@
     <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
       <div>
         <div>Revenue Trend</div>
-        <div class="text-sm text-muted" data-trend-subtitle>{{ selected_payload.period_label }} · {{ selected_payload.granularity|title }}</div>
+        <div class="text-sm text-muted" data-trend-subtitle>{{ selected_period_label }} · {{ selected_payload.granularity|title }}</div>
       </div>
       <span class="badge badge-green">SQL grouped</span>
     </div>
@@ -81,7 +95,7 @@
   <div class="card">
     <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
       Product Sales
-      <span class="badge badge-brown" data-units-period-label>{{ selected_payload.period_label }}</span>
+      <span class="badge badge-brown" data-units-period-label>{{ selected_period_label }}</span>
     </div>
     <div class="table-wrap">
       <table>
@@ -101,156 +115,5 @@
     </div>
   </div>
 </div>
-{% endblock %}
-
-{% block scripts %}
-<script>
-(() => {
-  const endpoint = {{ url_for('admin.analytics_revenue_api')|tojson }};
-  const initialPayload = {{ selected_payload|tojson }};
-  const periodLabels = {{ period_labels|tojson }};
-  let selectedPeriod = {{ selected_period|tojson }};
-  let revenueChart = null;
-
-  const formatCurrency = (value) => {
-    const amount = Number(value || 0);
-    return `₹${amount.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
-  };
-
-  const sellerFallback = { product_name: 'No paid sales yet', units_sold: 0, revenue: 0 };
-
-  const setText = (selector, value) => {
-    const element = document.querySelector(selector);
-    if (element) element.textContent = value;
-  };
-
-  const updateBestSeller = (period, sellers = {}) => {
-    const byUnits = sellers.by_units || sellerFallback;
-    const byRevenue = sellers.by_revenue || sellerFallback;
-    setText(`[data-best-seller-units-name="${period}"]`, byUnits.product_name);
-    setText(`[data-best-seller-units-count="${period}"]`, byUnits.units_sold);
-    setText(`[data-best-seller-units-revenue="${period}"]`, formatCurrency(byUnits.revenue));
-    setText(`[data-best-seller-revenue-name="${period}"]`, byRevenue.product_name);
-    setText(`[data-best-seller-revenue-count="${period}"]`, byRevenue.units_sold);
-    setText(`[data-best-seller-revenue-total="${period}"]`, formatCurrency(byRevenue.revenue));
-  };
-
-  const renderUnits = (rows = []) => {
-    const tbody = document.querySelector('[data-units-table]');
-    if (!tbody) return;
-    tbody.replaceChildren();
-    if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted" style="padding:1.25rem">No delivered paid sales for this period.</td></tr>';
-      return;
-    }
-    rows.forEach((row) => {
-      const tr = document.createElement('tr');
-      const productCell = document.createElement('td');
-      productCell.style.fontWeight = '600';
-      productCell.textContent = row.product_name;
-      const unitsCell = document.createElement('td');
-      unitsCell.textContent = row.units_sold;
-      const revenueCell = document.createElement('td');
-      revenueCell.style.color = 'var(--caramel)';
-      revenueCell.style.fontWeight = '700';
-      revenueCell.textContent = formatCurrency(row.revenue);
-      tr.append(productCell, unitsCell, revenueCell);
-      tbody.appendChild(tr);
-    });
-  };
-
-  const renderChart = (payload) => {
-    const canvas = document.getElementById('analyticsRevenueChart');
-    if (!canvas || !window.Chart) return;
-    const labels = (payload.trend || []).map((point) => point.label);
-    const values = (payload.trend || []).map((point) => point.revenue);
-    const context = canvas.getContext('2d');
-    if (revenueChart) revenueChart.destroy();
-    revenueChart = new Chart(context, {
-      type: 'line',
-      data: {
-        labels,
-        datasets: [{
-          label: 'Revenue',
-          data: values,
-          borderColor: '#C8873A',
-          backgroundColor: 'rgba(200,135,58,0.12)',
-          borderWidth: 2.5,
-          fill: true,
-          tension: 0.35,
-          pointRadius: 2,
-        }],
-      },
-      options: {
-        responsive: true,
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            callbacks: {
-              label: (context) => `Revenue: ${formatCurrency(context.raw)}`,
-            },
-          },
-        },
-        scales: {
-          y: { ticks: { callback: (value) => formatCurrency(value) } },
-          x: { ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 10 } },
-        },
-      },
-    });
-  };
-
-  const applyPayload = (payload, { updateSelected = true } = {}) => {
-    setText(`[data-revenue-value="${payload.period}"]`, formatCurrency(payload.revenue));
-    updateBestSeller(payload.period, payload.top_sellers);
-    if (updateSelected && payload.period === selectedPeriod) {
-      const conversion = payload.conversion || {};
-      setText('[data-conversion-card="page_views"]', conversion.page_views || 0);
-      setText('[data-conversion-card="add_to_cart"]', conversion.add_to_cart || 0);
-      setText('[data-conversion-card="purchase_conversion_rate"]', `${conversion.purchase_conversion_rate || 0}%`);
-      setText('[data-conversion-card="qr_menu_scans"]', conversion.qr_menu_scans || 0);
-      setText('[data-trend-subtitle]', `${payload.period_label} · ${payload.granularity}`);
-      setText('[data-units-period-label]', payload.period_label);
-      renderChart(payload);
-      renderUnits(payload.units_sold);
-    }
-  };
-
-  const fetchAnalytics = async (period, { updateSelected = true } = {}) => {
-    const granularity = period === 'today' ? 'hour' : period === 'year' ? 'month' : 'day';
-    const url = `${endpoint}?period=${encodeURIComponent(period)}&granularity=${encodeURIComponent(granularity)}`;
-    const response = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
-    const payload = await response.json();
-    if (!response.ok || !payload.ok) throw new Error(payload.message || 'Unable to load analytics.');
-    applyPayload(payload, { updateSelected });
-  };
-
-  document.querySelectorAll('[data-analytics-period]').forEach((button) => {
-    button.addEventListener('click', async () => {
-      selectedPeriod = button.dataset.analyticsPeriod;
-      document.querySelectorAll('[data-analytics-period]').forEach((tab) => {
-        tab.classList.toggle('btn-primary', tab === button);
-        tab.classList.toggle('btn-ghost', tab !== button);
-      });
-      await fetchAnalytics(selectedPeriod);
-    });
-  });
-
-  applyPayload(initialPayload);
-
-  const refreshToday = () => {
-    fetchAnalytics('today', { updateSelected: selectedPeriod === 'today' }).catch((error) => {
-      console.error('Unable to refresh analytics.', error);
-    });
-  };
-  if (window.sweetCrumbsSocket) {
-    if (window.sweetCrumbsAnalyticsRefreshToday) {
-      window.sweetCrumbsSocket.off('new_order', window.sweetCrumbsAnalyticsRefreshToday);
-      window.sweetCrumbsSocket.off('order_status_updated', window.sweetCrumbsAnalyticsRefreshToday);
-    }
-    window.sweetCrumbsAnalyticsRefreshToday = refreshToday;
-    window.sweetCrumbsSocket.on('new_order', refreshToday);
-    window.sweetCrumbsSocket.on('order_status_updated', refreshToday);
-  }
-})();
-</script>
+</div>
 {% endblock %}

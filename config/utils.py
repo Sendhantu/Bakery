@@ -46,15 +46,20 @@ def normalize_database_uri(database_uri):
     return database_uri
 
 
-def build_database_uri(allow_sqlite_fallback=True):
+def build_database_uri(allow_sqlite_fallback=False):
     for env_name in (
         "DATABASE_URL",
-        "POSTGRES_URL",
-        "POSTGRES_URL_NON_POOLING",
         "MYSQL_DATABASE_URL",
     ):
         direct_url = normalize_database_uri(os.environ.get(env_name))
         if direct_url:
+            if direct_url.startswith("sqlite:") and allow_sqlite_fallback:
+                return direct_url
+            if not direct_url.startswith("mysql+"):
+                raise RuntimeError(
+                    "MySQL is required for the application database. Set "
+                    "DATABASE_URL to a mysql+pymysql:// connection string."
+                )
             return direct_url
 
     db_host = (os.environ.get("DB_HOST") or "").strip()
@@ -64,13 +69,11 @@ def build_database_uri(allow_sqlite_fallback=True):
         or os.environ.get("DATABASE_SCHEME")
         or ""
     ).strip().lower()
-    postgres_scheme = db_scheme in {
-        "postgres",
-        "postgresql",
-        "postgresql+psycopg",
-        "psycopg",
-    }
-    default_db_port = "5432" if postgres_scheme else "4000"
+    if db_scheme and db_scheme not in {"mysql", "mysql+pymysql", "pymysql"}:
+        raise RuntimeError(
+            "MySQL is required for the application database. Set DB_SCHEME=mysql."
+        )
+    default_db_port = "3306"
     db_port = (os.environ.get("DB_PORT") or default_db_port).strip()
     db_user = (os.environ.get("DB_USER") or "").strip()
     db_password = os.environ.get("DB_PASSWORD", "")
@@ -79,11 +82,6 @@ def build_database_uri(allow_sqlite_fallback=True):
     if db_host and db_user and db_name:
         encoded_user = quote_plus(db_user)
         encoded_password = quote_plus(db_password)
-        if postgres_scheme:
-            return (
-                f"postgresql+psycopg://{encoded_user}:{encoded_password}"
-                f"@{db_host}:{db_port}/{db_name}"
-            )
         return (
             f"mysql+pymysql://{encoded_user}:{encoded_password}"
             f"@{db_host}:{db_port}/{db_name}"
@@ -91,7 +89,11 @@ def build_database_uri(allow_sqlite_fallback=True):
 
     if allow_sqlite_fallback:
         return f"sqlite:///{DEFAULT_SQLITE_PATH}"
-    return ""
+    raise RuntimeError(
+        "MySQL database not configured. Set DATABASE_URL to a "
+        "mysql+pymysql:// connection string, or set DB_HOST, DB_PORT, "
+        "DB_USER, DB_PASSWORD, and DB_NAME."
+    )
 
 
 def build_database_connect_args(database_uri=None):

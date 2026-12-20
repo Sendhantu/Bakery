@@ -1,0 +1,21 @@
+{% if item.box_group %}<p class="text-sm">Celebration box {{ box_numbers[item.box_group] if box_numbers is defined else item.box_group }}</p>{% endif %}
+{% if item.displayed_design %}<p class="text-sm">{{ item.displayed_design }}</p>{% endif %}
+{% for message in item.displayed_cake_messages or [] %}
+  {% if message %}<p class="item-wording"><span>Cake {{ loop.index }} message</span><strong>{{ message }}</strong></p>{% endif %}
+{% endfor %}
+{% if item.cake_message_edited_at %}<p class="item-updated text-sm"><strong>Wording updated</strong></p>{% endif %}
+{% if item.unavailable_resolution %}
+  {% set resolution = item.unavailable_resolution %}
+  <div class="item-unavailable-choice text-sm">
+    {% if resolution.action == 'refund' %}<strong>Item removed</strong>
+    {% else %}<strong>Replacement applied</strong> · Originally {{ resolution.original_name }}{% endif %}
+    {% if resolution.cash_refund|float %}<p>Refund sent · ₹{{ '%.2f'|format(resolution.cash_refund|float) }}</p>{% endif %}
+    {% if resolution.gift_credit|float %}<p>Returned to gift card · ₹{{ '%.2f'|format(resolution.gift_credit|float) }}</p>{% endif %}
+    {% if resolution.difference|float %}<p>Order total adjustment · {{ '−' if resolution.difference|float < 0 else '+' }}₹{{ '%.2f'|format(resolution.difference|float|abs) }}</p>{% endif %}
+  </div>
+{% else %}
+{% if item.unavailable_offer is not none %}<p class="text-sm"><strong>Item unavailable</strong>{% if item.unavailable_offer.name %} · Offered {{ item.unavailable_offer.name }}{% endif %}</p>{% endif %}
+{% if item.unavailable_choice %}
+  <p class="item-unavailable-choice text-sm"><strong>{{ item.unavailable_choice.label }}</strong>{% if item.unavailable_choice.name %} · {{ item.unavailable_choice.name }}{% endif %}</p>
+{% elif item.unavailable_offer is not none %}<p class="text-sm">Awaiting buyer’s instruction</p>{% endif %}
+{% endif %}

@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block title %}Pickup #{{ order.order_number }} — {{ bakery_name }}{% endblock %}
+{% block content %}
+<section class="page-wrap">
+  <div class="container" style="max-width:40rem">
+    <a class="btn btn-ghost btn-sm" href="{{ url_for('customer.order_detail', order_id=order.id) }}">Back to order</a>
+    <h1 class="section-title mb-3">Your order is ready for pickup</h1>
+    {% set branch_name = order.branch.name if order.branch else store_details.name %}
+    {% set branch_address = order.branch.address if order.branch and order.branch.address else address_query(order.address_line1, order.address_line2, order.city, order.pincode) %}
+    <div class="card pickup-pass">
+      <div class="pickup-pass-code">
+        <span>Collection code</span>
+        <strong>{{ order.collection_code }}</strong>
+        <p>Show this code at the counter</p>
+      </div>
+      <div class="card-body pickup-pass-location">
+        <div><p class="text-sm text-muted">Pickup branch</p><h2>{{ branch_name }}</h2><p>{{ branch_address }}</p></div>
+        <div><p class="text-sm text-muted">Pickup window</p><p class="fw-600">{{ order.delivery_date.strftime('%d %B %Y') if order.delivery_date else '' }} {{ order.delivery_slot or '' }}</p></div>
+        <a class="btn btn-primary btn-block" href="https://www.google.com/maps/dir/?api=1&amp;destination={{ (branch_name ~ ', ' ~ branch_address)|urlencode }}">Get directions</a>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

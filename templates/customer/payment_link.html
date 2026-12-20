@@ -3,6 +3,24 @@
 {% block content %}
 <div class="page-wrap">
   <div class="container" style="max-width:920px">
+    {% if related_order and (related_order.gift_details or related_order.bulk_destinations) %}
+    <div class="card">
+      <div class="card-header">{{ payment_link.title }}</div>
+      <div class="card-body">
+        {% if payment_link.status == 'PAID' %}
+        <h1 class="section-title">Payment received</h1>
+        {% elif payment_link.status == 'CANCELLED' %}
+        <h1 class="section-title">Gift order cancelled</h1>
+        {% else %}
+        <h1 class="section-title">Gift payment pending</h1>
+        <p>Amount due · <strong>₹{{ '%.2f'|format(payment_link.amount) }}</strong></p>
+        <p class="mt-2">To arrange {{ payment_link.payment_method }} payment, contact the bakery with order reference <strong>#{{ related_order.order_number }}</strong>. The kitchen can start after the bakery confirms your payment.</p>
+        <a class="btn btn-primary mt-2" href="tel:{{ store_details.phone_tel }}">Call the bakery</a>
+        {% endif %}
+        <a class="btn btn-outline mt-2" href="{{ url_for('customer.order_detail', order_id=related_order.id) }}">View order</a>
+      </div>
+    </div>
+    {% else %}
     <div class="card" style="overflow:hidden">
       <div style="padding:1rem 1.25rem;background:linear-gradient(135deg,var(--brown),var(--charcoal));color:var(--cream)">
         <div class="text-sm" style="opacity:0.8;text-transform:uppercase;letter-spacing:0.08em">Payment Placeholder</div>
@@ -88,6 +106,7 @@
         </div>
       </div>
     </div>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

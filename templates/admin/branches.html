@@ -32,19 +32,34 @@
 <div class="card">
   <div class="card-header">Branch Network</div>
   <div class="card-body">
-    <div class="admin-detail-list">
+    <div class="branch-network">
       {% for branch in branches %}
       {% set detail = branch.detail_summary %}
-      <details id="branch-{{ branch.id }}" class="category-detail-card admin-record-detail">
-        <summary class="category-summary">
-          <span class="category-summary-main">
-            <span class="category-name">{{ branch.name }}</span>
-            <span class="text-muted text-sm">{{ branch.address or 'Address not set' }}</span>
+      <article class="branch-card" id="branch-{{ branch.id }}">
+        <div class="branch-card-head">
+          <div class="branch-card-title">
+            <h3 class="branch-card-name">{{ branch.name }}</h3>
+            <p class="branch-card-address">{{ branch.address or 'Address not set' }}</p>
+          </div>
+          <span class="branch-status-badge {% if branch.is_active %}branch-status--open{% else %}branch-status--closed{% endif %}">
+            <span class="branch-status-dot" aria-hidden="true"></span>
+            <span class="branch-status-text">{{ 'Open' if branch.is_active else 'Closed' }}</span>
           </span>
-          <span class="badge {% if branch.is_active %}badge-green{% else %}badge-red{% endif %}">{{ branch.status }}</span>
-          <span class="text-sm text-muted">Click for branch details</span>
-        </summary>
-        <div class="admin-detail-panel">
+        </div>
+        <div class="branch-card-actions">
+          <button type="button" class="btn btn-outline btn-sm branch-view-btn" data-branch-toggle="{{ branch.id }}" aria-expanded="false" aria-controls="branch-details-{{ branch.id }}">
+            <span class="material-symbols-outlined" aria-hidden="true" data-branch-view-icon>keyboard_arrow_down</span>
+            <span data-branch-view-label>View Details</span>
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm branch-edit-btn" data-branch-edit="{{ branch.id }}"
+            data-branch-name="{{ branch.name }}"
+            data-branch-manager="{{ branch.manager_name or '' }}"
+            data-branch-phone="{{ branch.phone or '' }}"
+            data-branch-address="{{ branch.address or '' }}"
+            data-branch-status="{{ 'open' if branch.is_active else 'closed' }}"
+            data-branch-action="{{ url_for('admin.edit_branch', branch_id=branch.id) }}">Edit</button>
+        </div>
+        <div class="branch-card-details admin-detail-panel" id="branch-details-{{ branch.id }}" hidden>
           <div class="stat-grid" style="margin-bottom:1rem">
             <div class="stat-card brown"><div class="stat-value">₹{{ detail.total_sales|int }}</div><div class="stat-label">Total Sales</div></div>
             <div class="stat-card green"><div class="stat-value">₹{{ detail.recent_sales|int }}</div><div class="stat-label">Last 30 Days</div></div>
@@ -242,11 +257,150 @@
             </section>
           </div>
         </div>
-      </details>
+      </article>
       {% else %}
       <p class="text-center text-muted" style="padding:1.5rem">No branches defined yet.</p>
       {% endfor %}
     </div>
   </div>
 </div>
+
+<div id="branch-edit-modal" class="branch-edit-modal" role="dialog" aria-modal="true" aria-labelledby="branch-edit-modal-title">
+  <div class="branch-edit-modal-backdrop" data-modal-close></div>
+  <div class="branch-edit-modal-dialog" role="document">
+    <div class="branch-edit-modal-header">
+      <h3 id="branch-edit-modal-title" class="branch-edit-modal-title">Edit Branch</h3>
+      <button type="button" class="branch-edit-modal-close" data-modal-close aria-label="Close">&times;</button>
+    </div>
+    <div class="branch-edit-modal-body">
+      <form id="branch-edit-form" method="POST" action="">
+        <div class="branch-edit-fields">
+          <div class="form-group branch-edit-field--full">
+            <label class="form-label" for="branch-edit-name">Branch Name *</label>
+            <input class="form-control" id="branch-edit-name" name="name" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="branch-edit-manager">Manager</label>
+            <input class="form-control" id="branch-edit-manager" name="manager_name">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="branch-edit-phone">Phone Number</label>
+            <input class="form-control" id="branch-edit-phone" name="phone">
+          </div>
+          <div class="form-group branch-edit-field--full">
+            <label class="form-label" for="branch-edit-address">Branch Address</label>
+            <textarea class="form-control" id="branch-edit-address" name="address" rows="2"></textarea>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="branch-edit-status">Branch Status</label>
+            <select class="form-control" id="branch-edit-status" name="status">
+              <option value="open">Open</option>
+              <option value="closed">Closed</option>
+            </select>
+          </div>
+        </div>
+        <div class="branch-edit-actions">
+          <button type="button" class="btn btn-outline" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function initBranchNetwork() {
+  const network = document.querySelector('.branch-network');
+  if (!network || network.dataset.branchBound === '1') return;
+  network.dataset.branchBound = '1';
+
+  const openCard = (card) => {
+    const id = card.id.replace('branch-', '');
+    const panel = document.getElementById('branch-details-' + id);
+    const btn = card.querySelector('[data-branch-toggle]');
+    if (!panel) return;
+    panel.hidden = false;
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'true');
+      const icon = btn.querySelector('[data-branch-view-icon]');
+      if (icon) icon.textContent = 'keyboard_arrow_up';
+    }
+  };
+
+  network.querySelectorAll('[data-branch-toggle]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const panel = document.getElementById('branch-details-' + btn.dataset.branchToggle);
+      if (!panel) return;
+      const showing = !panel.hidden;
+      panel.hidden = showing;
+      btn.setAttribute('aria-expanded', showing ? 'false' : 'true');
+      const icon = btn.querySelector('[data-branch-view-icon]');
+      if (icon) icon.textContent = showing ? 'keyboard_arrow_down' : 'keyboard_arrow_up';
+    });
+  });
+
+  network.querySelectorAll('[data-branch-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => openBranchEdit(btn));
+  });
+
+  const hash = location.hash;
+  if (hash.startsWith('#branch-')) {
+    const card = document.getElementById(hash.slice(1));
+    if (card) openCard(card);
+  }
+}
+
+function openBranchEdit(btn) {
+  const modal = document.getElementById('branch-edit-modal');
+  const form = document.getElementById('branch-edit-form');
+  if (!modal || !form) return;
+  modal._lastFocus = btn;
+  form.action = btn.dataset.branchAction || '';
+  form.elements.name.value = btn.dataset.branchName || '';
+  form.elements.manager_name.value = btn.dataset.branchManager || '';
+  form.elements.phone.value = btn.dataset.branchPhone || '';
+  form.elements.address.value = btn.dataset.branchAddress || '';
+  form.elements.status.value = btn.dataset.branchStatus || 'open';
+  modal.classList.add('is-open');
+  document.body.classList.add('no-scroll');
+  const first = form.elements.name;
+  if (first && first.focus) { first.focus(); first.select(); }
+}
+
+function closeBranchEdit(modal) {
+  if (!modal) return;
+  modal.classList.remove('is-open');
+  document.body.classList.remove('no-scroll');
+  const back = modal._lastFocus;
+  if (back && back.focus) back.focus();
+  delete modal._lastFocus;
+}
+
+function initBranchEditModal() {
+  const modal = document.getElementById('branch-edit-modal');
+  if (!modal || modal.dataset.bound === '1') return;
+  modal.dataset.bound = '1';
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeBranchEdit(modal);
+  });
+  modal.querySelectorAll('[data-modal-close]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      closeBranchEdit(modal);
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal.classList.contains('is-open')) {
+      e.preventDefault();
+      closeBranchEdit(modal);
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => { initBranchNetwork(); initBranchEditModal(); });
+document.addEventListener('sweetcrumbs:admin-page-loaded', () => { initBranchNetwork(); initBranchEditModal(); });
+</script>
 {% endblock %}

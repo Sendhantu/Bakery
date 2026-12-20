@@ -1,0 +1,17 @@
+<div class="mobile-order-bar">
+  <details class="mobile-order-breakdown">
+    <summary>Price breakdown</summary>
+    <dl class="checkout-breakdown-list">
+      {% for label, source, value, row in breakdown %}
+      <div {% if row %}data-mirror-visible="{{ row }}" hidden{% endif %}>
+        <dt>{{ label }}</dt><dd {% if source %}data-money-source="{{ source }}"{% endif %}>{{ value }}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+  </details>
+  <div class="mobile-order-action">
+    <div><span class="text-sm text-muted">{{ total_label }}</span><strong aria-live="polite" aria-atomic="true" data-money-source="{{ total_source }}">{{ total_display }}</strong></div>
+    {% if action_url %}<a href="{{ action_url }}" class="btn btn-primary">{{ action_label }}</a>
+    {% else %}<button form="checkout-form" class="btn btn-primary" type="submit">{{ action_label }}</button>{% endif %}
+  </div>
+</div>

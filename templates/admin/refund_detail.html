@@ -1,0 +1,35 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Refund #{{ refund.id }} — Admin{% endblock %}
+{% block content %}
+<section class="admin-workspace">
+  <div class="admin-page-heading">
+    <div>
+      <p class="admin-breadcrumb"><a href="{{ url_for('admin.refunds') }}">Refunds &amp; Returns</a> <span>/</span> #{{ refund.id }}</p>
+      <h1>Refund details</h1>
+      <p>Refund record #{{ refund.id }}</p>
+    </div>
+    <a class="btn btn-outline" href="{{ url_for('admin.order_detail', order_id=order.id) }}">Open Order 360°</a>
+  </div>
+  <section class="admin-panel">
+    <div class="admin-panel-heading"><h2>Refund information</h2><span class="admin-status-badge" data-status="{{ refund.status|lower }}">{{ (refund.status or 'UNKNOWN')|replace('_', ' ')|title }}</span></div>
+    <dl class="admin-detail-grid">
+      <div><dt>Refund ID</dt><dd>#{{ refund.id }}</dd></div>
+      <div><dt>Original order</dt><dd><a href="{{ url_for('admin.order_detail', order_id=order.id) }}">{{ order.order_number }}</a></dd></div>
+      <div><dt>Customer</dt><dd>{{ order.customer.name if order.customer else 'Guest' }}</dd></div>
+      <div><dt>Original payment</dt><dd>{% if payment %}<a href="{{ url_for('admin.payment_detail', payment_id=payment.id) }}">Payment #{{ payment.id }}</a>{% else %}—{% endif %}</dd></div>
+      <div><dt>Refund amount</dt><dd>₹{{ '%.2f'|format(refund.amount or 0) }}</dd></div>
+      <div><dt>Payment method</dt><dd>{{ payment.method if payment and payment.method else order.payment_method or '—' }}</dd></div>
+      <div><dt>Transaction reference</dt><dd>{{ payment.transaction_id if payment and payment.transaction_id else '—' }}</dd></div>
+      <div><dt>Reason</dt><dd>{{ refund.reason or '—' }}</dd></div>
+      <div><dt>Branch</dt><dd>{{ order.branch.name if order.branch else '—' }}</dd></div>
+      <div><dt>Date / time</dt><dd>{{ refund.timestamp.strftime('%d %b %Y, %I:%M %p') if refund.timestamp else '—' }}</dd></div>
+    </dl>
+  </section>
+  <section class="admin-panel">
+    <div class="admin-panel-heading"><h2>Recorded activity</h2></div>
+    <div class="admin-history-list">
+      <article><strong>{{ (refund.status or 'UNKNOWN')|replace('_', ' ')|title }}</strong><time>{{ refund.timestamp.strftime('%d %b %Y, %I:%M %p') if refund.timestamp else '—' }}</time>{% if refund.reason %}<p>{{ refund.reason }}</p>{% endif %}</article>
+    </div>
+  </section>
+</section>
+{% endblock %}

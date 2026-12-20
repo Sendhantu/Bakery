@@ -1,0 +1,109 @@
+{% extends 'base.html' %}
+{% block title %}Build a Celebration Box — {{ bakery_name }}{% endblock %}
+{% block content %}
+<section class="page-wrap">
+  <div class="container">
+    <h1 class="section-title mb-3">Build a celebration box</h1>
+    {% if missing_flavours %}<p class="card card-body mb-3" role="status">Choose replacements for these unavailable flavours: {{ missing_flavours|join(', ') }}.</p>{% endif %}
+    {% if option_prices %}
+    <form method="post" id="celebration-box-form" class="celebration-builder">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <section class="card">
+        <div class="card-body">
+          <fieldset class="form-group">
+            <legend class="form-label">Choose your box size</legend>
+            <div class="celebration-size-options">
+              {% for size in (6, 12) %}
+              <label><input type="radio" name="box_size" value="{{ size }}" {% if request.form.get('box_size', prefilled_size)|int == size %}checked{% endif %}><strong>{{ size }} pastries</strong></label>
+              {% endfor %}
+            </div>
+          </fieldset>
+          <h2 class="celebration-heading">Choose your flavours</h2>
+          <div class="celebration-flavours">
+            {% for variant, price in option_prices %}
+            <article class="celebration-flavour" data-flavour="{{ variant.product.name }} · {{ variant.name }}">
+              <img src="{{ variant.product.image_src }}" alt="" loading="lazy" decoding="async" data-fallback-src="{{ variant.product.fallback_image_src }}">
+              <div>
+                <label for="flavour-{{ variant.id }}"><strong>{{ variant.product.name }}</strong><small>{{ variant.name }} · ₹{{ '%.2f'|format(price) }} each</small></label>
+                <div class="pastry-stepper">
+                  <button type="button" data-box-step="-1" aria-label="Remove one {{ variant.product.name }} {{ variant.name }}">−</button>
+                  <input id="flavour-{{ variant.id }}" name="quantity_{{ variant.id }}" type="number" min="0"
+                    max="{{ [variant.stock, 12]|min }}" step="1" aria-label="Quantity of {{ variant.product.name }} · {{ variant.name }}"
+                    value="{{ request.form.get('quantity_' ~ variant.id, prefilled_contents.get(variant.id|string, 0))|int }}" data-price="{{ price }}">
+                  <button type="button" data-box-step="1" aria-label="Add one {{ variant.product.name }} {{ variant.name }}">+</button>
+                </div>
+              </div>
+            </article>
+            {% endfor %}
+          </div>
+        </div>
+      </section>
+      <aside class="card celebration-box-review">
+        <div class="card-body">
+          <h2 class="celebration-heading">Your box</h2>
+          <p class="box-progress-label" role="status" aria-live="polite" aria-atomic="true"><span id="box-filled"></span><strong id="box-price"></strong></p>
+          <progress id="box-progress" max="6" value="0" aria-label="Pastries selected"></progress>
+          <p id="box-spaces" class="text-sm text-muted mb-2"></p>
+          <ul id="box-selection" class="box-selection"></ul>
+          <p class="text-muted mb-2" id="box-empty">Choose a flavour to start filling your box.</p>
+          {% if current_user.is_authenticated %}
+          <button class="btn btn-primary btn-block" type="submit" id="add-celebration-box">Add box to cart</button>
+          {% else %}
+          <a class="btn btn-primary btn-block" href="{{ url_for('auth.login', next=url_for('customer.celebration_box')) }}">Sign in to add your box</a>
+          {% endif %}
+        </div>
+      </aside>
+    </form>
+    {% else %}
+    <p class="text-muted">Celebration box flavours are currently unavailable.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+  const boxForm = document.querySelector('#celebration-box-form');
+  if (boxForm) {
+    const quantities = [...boxForm.querySelectorAll('[data-price]')];
+    const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
+    const selection = document.querySelector('#box-selection');
+    const progress = document.querySelector('#box-progress');
+    const submit = document.querySelector('#add-celebration-box');
+    const updateBox = () => {
+      const size = Number(boxForm.elements.box_size.value);
+      const count = quantities.reduce((sum, field) => sum + (Number(field.value) || 0), 0);
+      const remaining = size - count;
+      const total = quantities.reduce((sum, field) => sum + (Number(field.value) || 0) * Number(field.dataset.price), 0);
+      progress.max = size;
+      progress.value = count;
+      document.querySelector('#box-filled').textContent = `${count} of ${size} filled`;
+      document.querySelector('#box-spaces').textContent = remaining < 0
+        ? `Remove ${-remaining} to fit this box` : `${remaining} ${remaining === 1 ? 'space' : 'spaces'} left`;
+      document.querySelector('#box-price').textContent = currency.format(total);
+      document.querySelector('#box-empty').hidden = count > 0;
+      selection.replaceChildren();
+      quantities.forEach(field => {
+        const quantity = Number(field.value) || 0;
+        const row = field.closest('[data-flavour]');
+        row.querySelector('[data-box-step="-1"]').disabled = quantity <= 0;
+        row.querySelector('[data-box-step="1"]').disabled = remaining <= 0 || quantity >= Number(field.max);
+        if (quantity > 0) {
+          const line = document.createElement('li');
+          line.textContent = `${quantity} × ${row.dataset.flavour}`;
+          selection.append(line);
+        }
+      });
+      if (submit) submit.disabled = remaining !== 0 || quantities.some(field => !field.validity.valid);
+    };
+    boxForm.addEventListener('click', event => {
+      const button = event.target.closest('[data-box-step]');
+      if (!button) return;
+      const field = button.closest('[data-flavour]').querySelector('[data-price]');
+      field.value = Math.max(0, Math.min(Number(field.max), (Number(field.value) || 0) + Number(button.dataset.boxStep)));
+      updateBox();
+    });
+    boxForm.addEventListener('input', updateBox);
+    updateBox();
+  }
+</script>
+{% endblock %}

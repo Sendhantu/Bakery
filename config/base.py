@@ -32,7 +32,7 @@ class BaseConfig:
     SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_urlsafe(32)
     JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or SECRET_KEY
 
-    SQLALCHEMY_DATABASE_URI = build_database_uri(allow_sqlite_fallback=True)
+    SQLALCHEMY_DATABASE_URI = build_database_uri(allow_sqlite_fallback=False)
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = build_engine_options(SQLALCHEMY_DATABASE_URI)
     READ_REPLICA_URLS = [
@@ -69,6 +69,8 @@ class BaseConfig:
     CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL") or REDIS_URL or None
     CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND") or REDIS_URL or None
     CELERY_BEAT_SCHEDULE = {
+        "apply-catalogue-schedule": {"task": "tasks.operations.apply_catalogue_schedule", "schedule": 60},
+        "notify-restocked-sizes": {"task": "tasks.operations.notify_restocked_sizes", "schedule": 60},
         "inventory-forecasts-nightly": {
             "task": "tasks.operations.build_inventory_forecasts",
             "schedule": 60 * 60 * 6,
@@ -237,8 +239,11 @@ class BaseConfig:
         "img-src 'self' data: https:; "
         "frame-src 'self' https://www.google.com https://maps.google.com; "
         "connect-src 'self' https://www.google-analytics.com https://analytics.google.com https://www.clarity.ms wss: ws:; "
-        "object-src 'none'; "
-        "upgrade-insecure-requests"
+        "object-src 'none';"
+        # NOTE: 'upgrade-insecure-requests' is appended at request time only
+        # when the app is actually served over HTTPS (see utils.security).
+        # Including it on plain-HTTP local portals makes Safari (unlike Chrome)
+        # upgrade http://127.0.0.1 assets to https://, breaking every portal.
     )
     ALLOW_GEOLOCATION = True
 
@@ -257,6 +262,8 @@ class BaseConfig:
         "phone": os.environ.get("STORE_PHONE", "+91 99999 99999"),
         "phone_tel": os.environ.get("STORE_PHONE_TEL", "+919999999999"),
         "hours": os.environ.get("STORE_HOURS", "Open daily, 9:00 AM - 9:00 PM"),
+        "fssai": os.environ.get("STORE_FSSAI", "12345678901234"),
+        "whatsapp_url": os.environ.get("BAKERY_WHATSAPP_URL", "").strip(),
         "instagram_url": os.environ.get("BAKERY_INSTAGRAM_URL", "").strip(),
         "facebook_url": os.environ.get("BAKERY_FACEBOOK_URL", "").strip(),
     }
@@ -271,6 +278,44 @@ class BaseConfig:
     PICKUP_BUFFER_MINUTES = int(os.environ.get("PICKUP_BUFFER_MINUTES", 20))
     DELIVERY_FREE_THRESHOLD = int(os.environ.get("DELIVERY_FREE_THRESHOLD", 500))
     DELIVERY_CHARGE = int(os.environ.get("DELIVERY_CHARGE", 50))
+
+    # Custom Cake Designer catalogue. Prices are server-authoritative and are
+    # never trusted from the client. Each option may carry a price surcharge
+    # (in INR) that is added to the selected size base price.
+    CUSTOM_CAKE_PRODUCT_NAME = "Custom Cake (Designed)"
+    CUSTOM_CAKE_MIN_LEAD_DAYS = int(os.environ.get("CUSTOM_CAKE_MIN_LEAD_DAYS", 1))
+    CUSTOM_CAKE_MAX_LEAD_DAYS = int(os.environ.get("CUSTOM_CAKE_MAX_LEAD_DAYS", 30))
+    CUSTOM_CAKE_MESSAGE_MAX_LENGTH = int(
+        os.environ.get("CUSTOM_CAKE_MESSAGE_MAX_LENGTH", 60)
+    )
+    CUSTOM_CAKE_OPTIONS = {
+        "sizes": [
+            {"key": "0.5kg", "label": "0.5 kg · serves 4–6", "price": 649},
+            {"key": "1kg", "label": "1 kg · serves 8–12", "price": 1099},
+            {"key": "1.5kg", "label": "1.5 kg · serves 12–18", "price": 1549},
+            {"key": "2kg", "label": "2 kg · serves 18–24", "price": 1999},
+        ],
+        "flavours": [
+            {"key": "chocolate", "label": "Chocolate Truffle", "price": 0},
+            {"key": "vanilla", "label": "Vanilla Bean", "price": 0},
+            {"key": "redvelvet", "label": "Red Velvet", "price": 40},
+            {"key": "butterscotch", "label": "Butterscotch", "price": 30},
+            {"key": "pineapple", "label": "Fresh Pineapple", "price": 20},
+        ],
+        "frostings": [
+            {"key": "buttercream", "label": "Buttercream", "price": 0},
+            {"key": "ganache", "label": "Chocolate Ganache", "price": 50},
+            {"key": "creamcheese", "label": "Cream Cheese", "price": 60},
+            {"key": "fondant", "label": "Fondant Finish", "price": 150},
+        ],
+        "designs": [
+            {"key": "classic", "label": "Classic & Elegant", "price": 0},
+            {"key": "floral", "label": "Floral", "price": 80},
+            {"key": "themed", "label": "Custom Themed", "price": 180},
+            {"key": "photo", "label": "Edible Photo", "price": 150},
+        ],
+        "eggless_surcharge": 60,
+    }
     TABLE_QR_SESSION_TTL_MINUTES = int(
         os.environ.get("TABLE_QR_SESSION_TTL_MINUTES", "180")
     )

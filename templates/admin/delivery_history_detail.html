@@ -1,0 +1,118 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery {{ order.order_number }} — Admin{% endblock %}
+{% block content %}
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Delivery Timeline — {{ order.order_number }}</h1>
+      <p class="section-subtitle" style="margin-bottom:0">Complete stage history for this delivery record in {{ branch_scope_label }}.</p>
+    </div>
+    <div class="flex gap-2 flex-wrap">
+      <a href="{{ url_for('admin.delivery_history') }}" class="btn btn-outline">Delivery History</a>
+      <a href="{{ url_for('admin.order_detail', order_id=order.id) }}" class="btn btn-ghost">Open Order</a>
+      <a href="{{ url_for('admin.delivery_issues') }}" class="btn btn-ghost">Delivery Issues</a>
+    </div>
+  </div>
+</section>
+
+<div class="stat-grid">
+  <div class="stat-card brown">
+    <div class="stat-value">{{ row.customer }}</div>
+    <div class="stat-label">Customer</div>
+  </div>
+  <div class="stat-card orange">
+    <div class="stat-value">{% if row.agent %}{{ row.agent.name }}{% else %}Unassigned{% endif %}</div>
+    <div class="stat-label">Delivery Person</div>
+  </div>
+  <div class="stat-card green">
+    <div class="stat-value">{% if row.distance_km is not none %}{{ row.distance_km }} km{% else %}—{% endif %}</div>
+    <div class="stat-label">Distance</div>
+  </div>
+  <div class="stat-card rose">
+    <div class="stat-value">₹{{ '%.2f'|format(row.fee) }}</div>
+    <div class="stat-label">Delivery Fee</div>
+  </div>
+</div>
+
+<div class="stat-grid">
+  <div class="stat-card brown">
+    <div class="stat-value">{{ order.status|replace('_', ' ')|title }}</div>
+    <div class="stat-label">Status</div>
+  </div>
+  <div class="stat-card orange">
+    <div class="stat-value">{{ row.picked_up.strftime('%d %b %H:%M') if row.picked_up else '—' }}</div>
+    <div class="stat-label">Picked Up</div>
+  </div>
+  <div class="stat-card green">
+    <div class="stat-value">{{ row.delivered.strftime('%d %b %H:%M') if row.delivered else '—' }}</div>
+    <div class="stat-label">Delivered</div>
+  </div>
+  <div class="stat-card rose">
+    <div class="stat-value">{% if row.duration_minutes is not none %}{{ row.duration_minutes }} min{% else %}—{% endif %}</div>
+    <div class="stat-label">Delivery Duration</div>
+  </div>
+</div>
+
+<div class="delivery-issue-grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));">
+  <div class="card">
+    <div class="card-header">Delivery Stages</div>
+    <div class="card-body">
+      {% include 'admin/_delivery_timeline.html' %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">Order &amp; Customer Details</div>
+    <div class="card-body">
+      <p><strong>Order:</strong> <a href="{{ url_for('admin.order_detail', order_id=order.id) }}">{{ order.order_number }}</a></p>
+      <p><strong>Placed:</strong> {{ order.placed_at.strftime('%d %b %Y %H:%M') if order.placed_at else '-' }}</p>
+      <p><strong>Status:</strong> {{ order.status }}</p>
+      <p><strong>Branch:</strong> {{ order.branch.name if order.branch else '-' }}</p>
+      <p><strong>Slot:</strong> {{ order.delivery_slot or '-' }}{% if order.delivery_date %} ({{ order.delivery_date.strftime('%d %b %Y') }}){% endif %}</p>
+      <p><strong>Customer:</strong> {{ row.customer }}</p>
+      <p><strong>Phone:</strong> {{ order.phone or (order.customer.phone if order.customer else '-') }}</p>
+      <p><strong>Address:</strong> {{ order.address_line1 }}{{ ', ' + order.address_line2 if order.address_line2 else '' }}, {{ order.city }} {{ order.pincode or '' }}</p>
+      <p><strong>Total:</strong> ₹{{ '%.2f'|format(order.total or 0) }}</p>
+      {% if row.agent %}
+      <p><strong>Delivery Person:</strong> {{ row.agent.name }}{% if row.agent.phone %} · {{ row.agent.phone }}{% endif %}</p>
+      {% endif %}
+      {% if order.serviceability_rule_source %}
+      <p><strong>Pricing Rule:</strong> {{ order.serviceability_rule_source }}</p>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{% if issues %}
+<div class="card mt-4">
+  <div class="card-header">Delivery Issues</div>
+  <div class="table-responsive">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Issue #</th>
+          <th>Issue Type</th>
+          <th>Created At</th>
+          <th>Status</th>
+          <th>Resolution</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for issue in issues %}
+        <tr>
+          <td>#{{ issue.id }}</td>
+          <td>{{ issue.type_label }}</td>
+          <td>{{ issue.created_at.strftime('%d %b %Y %H:%M') if issue.created_at else '-' }}</td>
+          <td><span class="admin-status-badge" data-status="{{ (issue.status or 'open')|lower }}">{{ issue.status_label }}</span></td>
+          <td>{{ issue.resolution or '-' }}</td>
+          <td><a class="btn btn-sm btn-outline" href="{{ url_for('admin.delivery_issue_detail', issue_id=issue.id) }}">View</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

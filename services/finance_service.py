@@ -13,6 +13,7 @@ from models import (
     Branch,
     FinancialCategory,
     FinancialTransaction,
+    OrderItem,
     GST_ECOMMERCE_OPERATOR_BY_SOURCE,
     GST_ECOMMERCE_ORDER_SOURCES,
     GST_LIABILITY_BAKERY,
@@ -44,7 +45,6 @@ from services.analytics_service import (
     PERIOD_LABELS,
     REVENUE_ORDER_STATUSES,
     REVENUE_PAYMENT_STATUSES,
-    _product_sales_query,
     _revenue_order_filters,
     analytics_payload,
     period_bounds,
@@ -88,6 +88,35 @@ def financial_year_bounds(now=None):
 
 def _money(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(MONEY_QUANT)
+
+
+def _finance_revenue_order_filters(start: datetime, end: datetime):
+    return (
+        Order.status == "DELIVERED",
+        or_(
+            Order.payment_status.is_(None),
+            Order.payment_status.notin_(("CANCELLED", "REFUNDED")),
+        ),
+        Order.placed_at >= start,
+        Order.placed_at < end,
+    )
+
+
+def _finance_product_sales_query(start: datetime, end: datetime):
+    return (
+        db.session.query(
+            OrderItem.product_id.label("product_id"),
+            func.coalesce(Product.name, func.max(OrderItem.product_name)).label(
+                "product_name"
+            ),
+            func.coalesce(func.sum(OrderItem.quantity), 0).label("units_sold"),
+            func.coalesce(func.sum(OrderItem.subtotal), 0).label("revenue"),
+        )
+        .join(Order, OrderItem.order_id == Order.id)
+        .outerjoin(Product, Product.id == OrderItem.product_id)
+        .filter(*_finance_revenue_order_filters(start, end))
+        .group_by(OrderItem.product_id, Product.name)
+    )
 
 
 class FinanceService:
@@ -393,10 +422,14 @@ class FinanceService:
         amount: Optional[Decimal] = None,
         reason: str = "",
         actor_id: Optional[int] = None,
+        order_item_id: Optional[int] = None,
+        tax_amount: Optional[Decimal] = None,
     ) -> Optional[FinancialTransaction]:
         if order is None:
             return None
         idempotency_key = f"refund-order-{order.id}"
+        if order_item_id is not None:
+            idempotency_key += f"-item-{order_item_id}"
         existing = FinancialTransaction.query.filter_by(
             idempotency_key=idempotency_key
         ).first()
@@ -414,7 +447,7 @@ class FinanceService:
 
         refund_amount = Decimal(str(amount if amount is not None else order.total or 0))
         branch_id, store_location = self._branch_context(order.branch_id)
-        gst_amount = self.compute_order_gst_amount(order)
+        gst_amount = self.compute_order_gst_amount(order) if tax_amount is None else tax_amount
         txn = FinancialTransaction(
             transaction_type="expense",
             category_id=category.id,
@@ -759,6 +792,77 @@ class FinanceService:
             query = query.filter_by(transaction_type=transaction_type)
         return query.all()
 
+    def transaction_activity(self, start: datetime, end: datetime, limit=25):
+        transactions = self._transactions_in_period(start, end)
+        rows = [
+            {
+                "date": txn.created_at,
+                "transaction_type": txn.transaction_type,
+                "type_label": txn.transaction_type.title(),
+                "category_label": txn.category.label if txn.category else "—",
+                "amount": txn.amount,
+                "store_location": txn.store_location,
+                "description": txn.description or "—",
+            }
+            for txn in transactions
+        ]
+        recorded_order_ids = {
+            txn.reference_order_id
+            for txn in transactions
+            if txn.reference_order_id is not None
+        }
+        sales_category = self.get_category("sales")
+        sales_category_label = sales_category.label if sales_category else "Sales"
+        orders = (
+            Order.query.outerjoin(
+                FinancialTransaction,
+                FinancialTransaction.reference_order_id == Order.id,
+            )
+            .filter(
+                *_finance_revenue_order_filters(start, end),
+                FinancialTransaction.id.is_(None),
+            )
+            .order_by(Order.placed_at.desc(), Order.id.desc())
+            .all()
+        )
+        for order in orders:
+            if order.id in recorded_order_ids:
+                continue
+            payment = order.payment
+            payment_status = (order.payment_status or "PENDING").upper()
+            payment_reference = payment.transaction_id if payment else None
+            payment_note = (
+                "Payment collected"
+                if payment_status == "PAID"
+                else f"Receivable · payment {payment_status.lower()}"
+            )
+            reference_note = f" · {payment_reference}" if payment_reference else ""
+            rows.append(
+                {
+                    "date": order.placed_at,
+                    "transaction_type": "income"
+                    if payment_status == "PAID"
+                    else "receivable",
+                    "type_label": "Sale · Paid"
+                    if payment_status == "PAID"
+                    else "Sale · Receivable",
+                    "category_label": sales_category_label,
+                    "amount": _money(
+                        Decimal(str(order.total or 0))
+                        + Decimal(str(order.gift_card_redemption_amount or 0))
+                    ),
+                    "store_location": order.branch.name
+                    if order.branch
+                    else "—",
+                    "description": (
+                        f"Order #{order.order_number} · {payment_note}{reference_note}"
+                    ),
+                }
+            )
+        return sorted(rows, key=lambda row: row["date"] or datetime.min, reverse=True)[
+            :limit
+        ]
+
     def _sales_category(self):
         category = self.get_category("sales")
         if category is None:
@@ -798,15 +902,15 @@ class FinanceService:
         return query.all()
 
     def sales_revenue(self, start: datetime, end: datetime) -> Decimal:
-        return Decimal(
-            str(
-                total_revenue(
-                    "custom",
-                    start_date=start.date(),
-                    end_date=(end - timedelta(days=1)).date(),
-                )
-            )
-        ).quantize(Decimal("0.01"))
+        realized_total = Order.total + func.coalesce(
+            Order.gift_card_redemption_amount, 0
+        )
+        amount = (
+            db.session.query(func.coalesce(func.sum(realized_total), 0))
+            .filter(*_finance_revenue_order_filters(start, end))
+            .scalar()
+        )
+        return _money(amount)
 
     def missing_sale_transaction_orders(
         self, start: Optional[datetime] = None, end: Optional[datetime] = None
@@ -854,7 +958,15 @@ class FinanceService:
         self, start_date=None, end_date=None
     ) -> Dict[str, Any]:
         start, end = period_bounds("custom", start_date=start_date, end_date=end_date)
-        order_revenue = self.sales_revenue(start, end)
+        order_revenue = Decimal(
+            str(
+                total_revenue(
+                    "custom",
+                    start_date=start.date(),
+                    end_date=(end - timedelta(days=1)).date(),
+                )
+            )
+        ).quantize(Decimal("0.01"))
         ledger_revenue = self._sum_amounts(
             self._sales_transactions_for_order_period(start, end)
         )
@@ -972,7 +1084,7 @@ class FinanceService:
 
     def product_ledger(self, start_date=None, end_date=None) -> List[Dict[str, Any]]:
         start, end = period_bounds("custom", start_date=start_date, end_date=end_date)
-        sales_rows = _product_sales_query(start, end).all()
+        sales_rows = _finance_product_sales_query(start, end).all()
         cogs_by_product: Dict[int, Decimal] = {}
 
         recipe_rows = (
@@ -1027,7 +1139,7 @@ class FinanceService:
                 ).label("income"),
             )
             .outerjoin(Branch, Branch.id == Order.branch_id)
-            .filter(*_revenue_order_filters(start, end))
+            .filter(*_finance_revenue_order_filters(start, end))
             .group_by(Order.branch_id, Branch.name)
             .all()
         )
@@ -1111,10 +1223,7 @@ class FinanceService:
         start, end = period_bounds("custom", start_date=start_date, end_date=end_date)
         orders = (
             Order.query.filter(
-                Order.status.in_(REVENUE_ORDER_STATUSES),
-                Order.payment_status.in_(REVENUE_PAYMENT_STATUSES),
-                Order.placed_at >= start,
-                Order.placed_at < end,
+                *_finance_revenue_order_filters(start, end),
             )
             .order_by(Order.placed_at.asc(), Order.id.asc())
             .all()
@@ -1359,6 +1468,22 @@ class FinanceService:
             end_date=end_date,
         )
         pnl = self.profit_and_loss(start_date=start_date, end_date=end_date)
+        product_ledger = self.product_ledger(
+            start_date=start_date, end_date=end_date
+        )
+        analytics["revenue"] = float(pnl["sales_revenue"])
+        analytics["units_sold"] = [
+            {
+                "product_id": row["product_id"],
+                "product_name": row["product_name"],
+                "units_sold": row["units_sold"],
+                "revenue": float(row["revenue"]),
+            }
+            for row in product_ledger[:10]
+        ]
+        analytics["conversion"]["orders_created"] = Order.query.filter(
+            *_finance_revenue_order_filters(selected["start"], selected["end"])
+        ).count()
         gst = self.gst_summary(start_date=start_date, end_date=end_date)
         tds = self.tds_summary(start_date=start_date, end_date=end_date)
         consistency = self.revenue_consistency_check(
@@ -1372,9 +1497,7 @@ class FinanceService:
             "category_breakdown": self.category_breakdown(
                 start_date=start_date, end_date=end_date
             ),
-            "product_ledger": self.product_ledger(
-                start_date=start_date, end_date=end_date
-            ),
+            "product_ledger": product_ledger,
             "store_ledger": self.store_ledger(start_date=start_date, end_date=end_date),
             "vendor_spend": self.vendor_spend_report(
                 start_date=start_date, end_date=end_date

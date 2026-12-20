@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% block title %}Bakery quote{% endblock %}
+{% block content %}
+<main class="page-wrap"><div class="container" style="max-width:48rem">
+<h1 class="section-title mb-2">Bakery quote · Revision {{ quote.version }}</h1>
+<section class="card card-body mb-2">
+  <p>Required date · {{ quote.inquiry.required_date }} · Valid through {{ quote.validity_date }}</p>
+  <ul>{% for row in rows %}<li>{{ row.qty }} × {{ row.name or 'Quoted item' }} · ₹{{ row.unit_price }} each</li>{% endfor %}</ul>
+  {% for label, amount in [('Subtotal', quote.subtotal), ('Customization', quote.customization_charges), ('Packaging', quote.packaging_charges), ('Delivery', quote.delivery_charges), ('Discount', quote.discount), ('Tax', quote.tax_amount), ('Total', quote.total)] %}
+  <p>{{ label }} · ₹{{ '%.2f'|format(amount) }}</p>
+  {% endfor %}
+  {% if quote.terms %}<p class="mt-2"><strong>Approved design or order details</strong><br>{{ quote.terms }}</p>{% endif %}
+  {% if quote.payment_terms %}<p>{{ quote.payment_terms }}</p>{% endif %}
+</section>
+{% if expired %}<p>This quote has expired.</p>
+{% elif buyer and quote.status == 'sent' %}
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary" name="action" value="approve">Approve quote</button>
+</form>
+{% elif buyer and quote.status == 'approved' %}
+<form method="post" class="card card-body">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <h2>Checkout with approved quote</h2>
+  {% for key, label in [('address_line1','Address line 1'), ('address_line2','Address line 2'), ('city','City'), ('pincode','PIN code'), ('phone','Phone')] %}
+  <label class="form-group">{{ label }}<input class="form-control" name="{{ key }}" value="{{ request.form.get(key,'') }}" {% if key != 'address_line2' %}required{% endif %}></label>
+  {% endfor %}
+  <label class="form-group">Delivery window<select class="form-control" name="slot" required>{% for slot in slots %}<option>{{ slot }}</option>{% endfor %}</select></label>
+  <button class="btn btn-primary" name="action" value="place">Place order · Pay on delivery</button>
+</form>
+{% elif buyer and quote.inquiry.related_order_id %}
+<a href="{{ url_for('customer.order_detail', order_id=quote.inquiry.related_order_id) }}">Open order</a>
+{% elif not buyer %}
+<a href="{{ url_for('auth.login', next=request.path) }}">Sign in with the quoted email to approve</a>
+{% endif %}
+</div></main>
+{% endblock %}

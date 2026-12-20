@@ -1,0 +1,263 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}{{ agent.name }} — Delivery Cash — Admin{% endblock %}
+{% block content %}
+<div class="dcash-page">
+  <div class="dcash-toolbar">
+    <div>
+      <a href="{{ url_for('admin.delivery_cash_ledger') }}" class="dcash-back">
+        <span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>Back to Delivery Cash Ledger
+      </a>
+      <h1 class="dcash-title">{{ agent.name }}</h1>
+      <p class="dcash-subtitle">
+        {{ agent.phone or 'No phone' }}
+        {% if agent.branch %} · {{ agent.branch.name }}{% endif %}
+        {% if agent.user_id %} · Employee{% else %} · Delivery Vendor{% endif %}
+      </p>
+    </div>
+    <div class="dcash-header-status">
+      <span class="dcash-account-badge">{{ current_status.replace('_',' ')|title }}</span>
+    </div>
+  </div>
+
+  <div class="stat-grid dcash-summary dcash-summary--agent">
+    <div class="stat-card orange">
+      <div class="stat-value">₹{{ summary.cash_collected|int }}</div>
+      <div class="stat-label">Cash Collected</div>
+    </div>
+    <div class="stat-card green">
+      <div class="stat-value">₹{{ summary.cash_handed_over|int }}</div>
+      <div class="stat-label">Cash Handed Over</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-value">₹{{ summary.handover_pending|int }}</div>
+      <div class="stat-label">Cash Pending Handover</div>
+    </div>
+    <div class="stat-card brown">
+      <div class="stat-value">₹{{ summary.outstanding|int }}</div>
+      <div class="stat-label">Outstanding Balance</div>
+    </div>
+    <div class="stat-card rose">
+      <div class="stat-value">₹{{ summary.recoveries|int }}</div>
+      <div class="stat-label">Shortage / Recovery</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-value">₹{{ summary.remaining_customer_due|int }}</div>
+      <div class="stat-label">Remaining Customer Due</div>
+    </div>
+  </div>
+
+  <div class="dcash-actions-grid">
+    <section class="card dcash-section">
+      <div class="card-header">Record Customer Cash Collection</div>
+      <form method="POST" action="{{ url_for('admin.delivery_cash_collect', agent_id=agent.id) }}"
+            class="dcash-panel-form" data-confirm="Record this cash collection?">
+        <label class="dcash-field">
+          <span>Order</span>
+          <select class="form-control" name="order_id" required>
+            <option value="">Select a COD order…</option>
+            {% for item in collectable_orders %}
+            <option value="{{ item.order.id }}">
+              #{{ item.order.order_number }} — due ₹{{ item.remaining|int }} of ₹{{ item.due|int }}
+            </option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="dcash-field">
+          <span>Amount Collected</span>
+          <input class="form-control" type="number" name="amount" step="0.01" min="0.01"
+                 inputmode="decimal" required>
+        </label>
+        <label class="dcash-field">
+          <span>Receipt / Reference</span>
+          <input class="form-control" type="text" name="transaction_ref" placeholder="Optional receipt no.">
+        </label>
+        <label class="dcash-field dcash-field--wide">
+          <span>Notes</span>
+          <input class="form-control" type="text" name="notes" placeholder="Optional notes">
+        </label>
+        <div class="dcash-form-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Record Collection</button>
+        </div>
+      </form>
+      {% if not collectable_orders %}
+      <p class="dcash-hint">No COD orders with outstanding cash for this rider.</p>
+      {% endif %}
+    </section>
+
+    <section class="card dcash-section">
+      <div class="card-header">Record Cash Handover</div>
+      <form method="POST" action="{{ url_for('admin.delivery_cash_handover', agent_id=agent.id) }}"
+            class="dcash-panel-form" data-confirm="Record this cash handover?">
+        <label class="dcash-field">
+          <span>Amount Handed Over</span>
+          <input class="form-control" type="number" name="amount" step="0.01" min="0.01"
+                 value="{{ summary.outstanding if summary.outstanding > 0 else '' }}"
+                 inputmode="decimal" required>
+        </label>
+        <label class="dcash-field">
+          <span>Received By</span>
+          <input class="form-control" type="text" name="received_by" placeholder="Cashier name">
+        </label>
+        <label class="dcash-field">
+          <span>Deposit / Reference</span>
+          <input class="form-control" type="text" name="reference" placeholder="Deposit ref.">
+        </label>
+        <label class="dcash-field">
+          <span>Verification</span>
+          <select class="form-control" name="verification_status">
+            <option value="verified">Verified now</option>
+            <option value="pending">Pending verification</option>
+          </select>
+        </label>
+        <label class="dcash-field dcash-field--wide">
+          <span>Notes</span>
+          <input class="form-control" type="text" name="notes" placeholder="Optional notes">
+        </label>
+        <div class="dcash-form-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Record Handover</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card dcash-section">
+      <div class="card-header">Update Cash Status</div>
+      <form method="POST" action="{{ url_for('admin.delivery_cash_status', agent_id=agent.id) }}"
+            class="dcash-panel-form">
+        <label class="dcash-field dcash-field--wide">
+          <span>Cash Account Status</span>
+          <select class="form-control" name="status" required>
+            {% for value, label in status_choices %}
+            <option value="{{ value }}" {% if value == current_status %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <div class="dcash-form-actions">
+          <button type="submit" class="btn btn-outline btn-sm">Update Status</button>
+        </div>
+      </form>
+
+      {% if summary.outstanding > 0 %}
+      <div class="card-header dcash-subheader">Recover Shortage</div>
+      <form method="POST" action="{{ url_for('admin.delivery_cash_recover', agent_id=agent.id) }}"
+            class="dcash-panel-form" data-confirm="Record this shortage recovery?">
+        <label class="dcash-field">
+          <span>Recovery Amount</span>
+          <input class="form-control" type="number" name="amount" step="0.01" min="0.01"
+                 value="{{ summary.outstanding|int }}" inputmode="decimal" required>
+        </label>
+        <label class="dcash-field">
+          <span>Recovery Method</span>
+          <select class="form-control" name="recovery_method">
+            {% if agent.user_id %}<option value="salary_deduction">Deduct Salary</option>{% endif %}
+            <option value="vendor_payout_deduction">Deduct Vendor Payout</option>
+          </select>
+        </label>
+        <label class="dcash-field dcash-field--wide">
+          <span>Reason</span>
+          <input class="form-control" type="text" name="notes" placeholder="Reason for recovery">
+        </label>
+        <div class="dcash-form-actions">
+          <button type="submit" class="btn btn-outline btn-sm">Record Recovery</button>
+        </div>
+      </form>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="card dcash-section dcash-ledger">
+    <div class="card-header">Ledger Transactions</div>
+    <form method="GET" action="{{ url_for('admin.delivery_cash_agent', agent_id=agent.id) }}" class="dcash-filters">
+      <label class="dcash-field">
+        <span>Action</span>
+        <select class="form-control" name="action">
+          <option value="">All actions</option>
+          {% for value, label in action_choices %}
+          <option value="{{ value }}" {% if filters.action == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="dcash-field">
+        <span>Status</span>
+        <select class="form-control" name="status">
+          <option value="">All statuses</option>
+          {% for value, label in entry_statuses %}
+          <option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="dcash-field">
+        <span>Order</span>
+        <input class="form-control" type="text" name="order" value="{{ filters.order }}" placeholder="Order #">
+      </label>
+      <label class="dcash-field">
+        <span>From</span>
+        <input class="form-control" type="date" name="start_date" value="{{ filters.start_date }}">
+      </label>
+      <label class="dcash-field">
+        <span>To</span>
+        <input class="form-control" type="date" name="end_date" value="{{ filters.end_date }}">
+      </label>
+      <div class="dcash-form-actions">
+        <a href="{{ url_for('admin.delivery_cash_agent', agent_id=agent.id) }}" class="btn btn-ghost btn-sm">Reset</a>
+        <button type="submit" class="btn btn-outline btn-sm">Filter</button>
+      </div>
+    </form>
+    <div class="table-wrap">
+      <table class="dcash-table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Reference</th>
+            <th>Order</th>
+            <th>Type</th>
+            <th>Amount</th>
+            <th>Prev</th>
+            <th>Balance</th>
+            <th>Status</th>
+            <th>Recorded By</th>
+            <th>Verified By</th>
+            <th class="dcash-col-actions">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in entries %}
+          <tr>
+            <td>{{ entry.created_at.strftime('%d %b %Y, %I:%M %p') }}</td>
+            <td class="dcash-ref">{{ entry.reference or entry.transaction_ref or '—' }}</td>
+            <td>
+              {% if entry.order %}
+              <a href="{{ url_for('admin.order_detail', order_id=entry.order.id) }}">#{{ entry.order.order_number }}</a>
+              {% else %}—{% endif %}
+            </td>
+            <td>
+              <span class="badge {% if entry.action == 'cod_collected' %}badge-orange{% elif entry.action in ['cash_handover', 'salary_deduction', 'vendor_payout_deduction'] %}badge-green{% else %}badge-brown{% endif %}">
+                {{ entry.action_label }}
+              </span>
+              {% if entry.notes %}<div class="text-sm text-muted">{{ entry.notes }}</div>{% endif %}
+            </td>
+            <td>₹{{ entry.amount|int }}</td>
+            <td class="text-muted">₹{{ (entry.previous_balance or 0)|int }}</td>
+            <td>₹{{ entry.balance_after|int }}</td>
+            <td>
+              <span class="badge {% if entry.status == 'VERIFIED' %}badge-green{% elif entry.status == 'PENDING' %}badge-orange{% else %}badge-brown{% endif %}">{{ entry.status_label }}</span>
+            </td>
+            <td>{{ entry.recorder.name if entry.recorder else 'System' }}</td>
+            <td>{{ entry.verifier.name if entry.verifier else '—' }}</td>
+            <td class="dcash-col-actions">
+              {% if entry.action == 'cash_handover' and entry.status == 'PENDING' %}
+              <form method="POST" action="{{ url_for('admin.delivery_cash_verify', entry_id=entry.id) }}"
+                    data-confirm="Verify this handover?">
+                <button type="submit" class="btn btn-primary btn-sm">Verify</button>
+              </form>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="11" class="dcash-empty">No ledger transactions match these filters.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

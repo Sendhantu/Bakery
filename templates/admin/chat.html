@@ -41,34 +41,46 @@
 
   <section>
     {% if active_customer is defined and active_customer %}
-    <div class="chat-container support-chat-panel" data-support-chat data-support-customer-id="{{ active_customer.id }}">
-      <div class="support-chat-header">
-        <span class="support-avatar">{{ (active_customer.name or 'C')[0] }}</span>
-        <div>
-          <strong>{{ active_customer.name }}</strong>
-          <div class="text-sm text-muted">{{ active_customer.email }}{% if active_customer.phone %} · {{ active_customer.phone }}{% endif %}</div>
-        </div>
-        {% if active_customer.phone %}<a href="tel:{{ active_customer.phone }}" class="btn btn-ghost btn-sm ml-auto">Call</a>{% endif %}
-      </div>
-      <div class="chat-messages" id="chat-messages" data-support-message-list data-support-customer-id="{{ active_customer.id }}" data-current-user-id="{{ current_user.id }}">
-        {% for msg in messages %}
-        <div data-support-message-id="{{ msg.id }}">
-          <div class="msg-bubble {% if msg.sender_id == current_user.id %}sent{% else %}received{% endif %}">
-            <div class="support-message-author">{{ msg.sender.name if msg.sender else 'Support' }}</div>
-            {{ msg.content }}
-            <div class="msg-time">{{ msg.sent_at.strftime('%d %b, %I:%M %p') }}</div>
+    <div class="support-conversation-layout">
+      <div class="chat-container support-chat-panel" data-support-chat data-support-customer-id="{{ active_customer.id }}">
+        <div class="support-chat-header">
+          <span class="support-avatar">{{ (active_customer.name or 'C')[0] }}</span>
+          <div>
+            <strong>{{ active_customer.name }}</strong>
+            <div class="text-sm text-muted">{{ active_customer.email }}{% if active_customer.phone %} · {{ active_customer.phone }}{% endif %}</div>
           </div>
+          {% if active_customer.phone %}<a href="tel:{{ active_customer.phone }}" class="btn btn-ghost btn-sm ml-auto">Call</a>{% endif %}
         </div>
-        {% else %}
-        <div class="support-empty-state">No messages in this support thread yet.</div>
-        {% endfor %}
+        <div class="chat-messages" id="chat-messages" data-support-message-list data-support-customer-id="{{ active_customer.id }}" data-current-user-id="{{ current_user.id }}">
+          {% for msg in messages %}
+          <div data-support-message-id="{{ msg.id }}">
+            <div class="msg-bubble {% if msg.sender_id == current_user.id %}sent{% else %}received{% endif %}">
+              <div class="support-message-author">{{ msg.sender.name if msg.sender else 'Support' }}</div>
+              {{ msg.content }}
+              <div class="msg-time">{{ msg.sent_at.strftime('%d %b, %I:%M %p') }}</div>
+            </div>
+          </div>
+          {% else %}
+          <div class="support-empty-state">No messages in this support thread yet.</div>
+          {% endfor %}
+        </div>
+        <div class="chat-input-area">
+          <form method="POST" action="{{ url_for('admin.admin_send_message', receiver_id=active_customer.id) }}" style="display:flex;gap:0.75rem;width:100%">
+            <input class="form-control" name="content" placeholder="Reply as {{ current_user.name }}..." required autocomplete="off" style="flex:1">
+            <button type="submit" class="btn btn-primary" style="flex-shrink:0">Send</button>
+          </form>
+        </div>
       </div>
-      <div class="chat-input-area">
-        <form method="POST" action="{{ url_for('admin.admin_send_message', receiver_id=active_customer.id) }}" style="display:flex;gap:0.75rem;width:100%">
-          <input class="form-control" name="content" placeholder="Reply as {{ current_user.name }}..." required autocomplete="off" style="flex:1">
-          <button type="submit" class="btn btn-primary" style="flex-shrink:0">Send</button>
-        </form>
-      </div>
+      <aside class="support-customer-context" aria-label="Customer context">
+        <span class="support-avatar">{{ (active_customer.name or 'C')[0] }}</span>
+        <h2>{{ active_customer.name }}</h2>
+        <a href="mailto:{{ active_customer.email }}">{{ active_customer.email }}</a>
+        {% if active_customer.phone %}<a href="tel:{{ active_customer.phone }}">{{ active_customer.phone }}</a>{% endif %}
+        <div class="support-context-divider"></div>
+        <span class="text-sm text-muted">Customer since</span>
+        <strong>{{ active_customer.created_at.strftime('%d %b %Y') if active_customer.created_at else '—' }}</strong>
+        <a class="btn btn-outline btn-sm" href="{{ url_for('admin.customer_detail', user_id=active_customer.id) }}">Open customer profile</a>
+      </aside>
     </div>
     {% else %}
     <div class="support-select-state">

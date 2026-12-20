@@ -1,0 +1,94 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Zones — Admin{% endblock %}
+{% block content %}
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Delivery Zones</h1>
+      <p class="section-subtitle" style="margin-bottom:0">Define distance bands and the delivery fee charged for each range.</p>
+    </div>
+    <a href="{{ url_for('admin.delivery_settings', branch_id=selected_branch_id) }}" class="btn btn-outline">Delivery Settings</a>
+  </div>
+</section>
+
+{% if branches|length > 1 %}
+<div class="card mb-4">
+  <div class="card-body">
+    <form method="GET" action="{{ url_for('admin.delivery_zones') }}" class="form-row">
+      <div class="form-group">
+        <label class="form-label">Branch</label>
+        <select class="form-control" name="branch_id" onchange="this.form.submit()">
+          {% for branch in branches %}
+          <option value="{{ branch.id }}" {% if selected_branch_id == branch.id %}selected{% endif %}>{{ branch.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+<div class="card mb-4">
+  <div class="card-header">Add Distance Zone</div>
+  <div class="card-body">
+    <form method="POST" action="{{ url_for('admin.delivery_zones') }}" class="form-row">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="create">
+      <input type="hidden" name="branch_id" value="{{ selected_branch_id or '' }}">
+      <div class="form-group">
+        <label class="form-label">Minimum (km)</label>
+        <input class="form-control" type="number" step="0.1" min="0" name="min_distance_km" value="0" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Maximum (km)</label>
+        <input class="form-control" type="number" step="0.1" min="0.1" name="max_distance_km" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Delivery Fee (₹)</label>
+        <input class="form-control" type="number" step="0.01" min="0" name="delivery_fee" value="0" required>
+      </div>
+      <div class="form-group" style="align-self:flex-end">
+        <button class="btn btn-primary" type="submit" {% if not selected_branch_id %}disabled{% endif %}>Add Zone</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">Distance Zones</div>
+  <div class="table-responsive">
+    <table class="table">
+      <thead>
+        <tr><th>From (km)</th><th>To (km)</th><th>Delivery Fee</th><th>Status</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for band in bands %}
+        <tr>
+          <td>{{ '%.1f'|format(band.min_distance_km or 0) }}</td>
+          <td>{{ '%.1f'|format(band.max_distance_km or 0) }}</td>
+          <td>₹{{ '%.0f'|format(band.delivery_fee or 0) }}</td>
+          <td>
+            {% if band.is_active %}
+            <span class="badge badge-green">Active</span>
+            {% else %}
+            <span class="badge badge-red">Inactive</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="POST" action="{{ url_for('admin.delivery_zones') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="action" value="delete">
+              <input type="hidden" name="band_id" value="{{ band.id }}">
+              <button class="btn btn-sm btn-ghost" type="submit" data-confirm="Remove this delivery zone?">Remove</button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="text-center text-muted">No delivery zones configured yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

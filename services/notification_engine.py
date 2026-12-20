@@ -28,6 +28,7 @@ SAFE_TEMPLATE_VARIABLES = {
     "deliveryTime",
     "branchName",
     "trackingLink",
+    "pickupPassLink",
     "supportNumber",
     "productSummary",
 }
@@ -67,7 +68,7 @@ EVENT_STATUS_MAP = {
 }
 DEFAULT_TEMPLATES = {
     "order_placed": "Thank you for ordering from {{bakeryName}}! Your order {{orderNumber}} total is {{orderTotal}}, including applicable tax {{taxAmount}}. We are preparing your order.",
-    "ready_for_pickup": "Your fresh order from {{bakeryName}} is ready for pickup. Please show order number {{orderNumber}} at the counter.",
+    "ready_for_pickup": "Your order from {{bakeryName}} is ready. Open your pickup pass for the collection code: {{pickupPassLink}}",
     "delivered": "Your order {{orderNumber}} from {{bakeryName}} has been delivered. Thank you for ordering with us.",
     "delayed": "Your order {{orderNumber}} is delayed. We will keep you updated on the new promised time.",
 }
@@ -205,7 +206,13 @@ class NotificationEngine:
                     or "https://example.com"
                 ).rstrip("/")
                 tracking_link = f"{root}/track/{order.tracking_token}"
+        pickup_link = ""
+        if order.pickup_is_ready:
+            from utils.fulfillment_links import customer_page_url
+
+            pickup_link = customer_page_url("customer.pickup_handoff", order_id=order.id)
         return {
+            "pickupPassLink": pickup_link,
             "bakeryName": self.config.get("BAKERY_NAME", "SweetCrumbs Bakery"),
             "customerFirstName": (customer.name or "there").split()[0],
             "orderNumber": order.order_number,
@@ -295,7 +302,10 @@ class NotificationEngine:
         return logs
 
     def notify_order_status(self, order, status):
-        event_type = EVENT_STATUS_MAP.get((status or "").strip().upper())
+        event_type = (
+            "ready_for_pickup" if status == "PACKED" and order.pickup_is_ready
+            else EVENT_STATUS_MAP.get((status or "").strip().upper())
+        )
         if not event_type:
             return []
         logs = self.notify_order_event(order, event_type)
@@ -318,9 +328,9 @@ class NotificationEngine:
                     )
         return logs
 
-    def create_kitchen_alert(self, order):
+    def create_kitchen_alert(self, order, *, refresh=False):
         existing = KitchenAlert.query.filter_by(order_id=order.id, alert_type="new_order").first()
-        if existing:
+        if existing and not refresh:
             return existing, False
         payload = {
             "order_number": order.order_number,
@@ -334,11 +344,23 @@ class NotificationEngine:
                     "name": item.product_name,
                     "variant": item.variant_name,
                     "quantity": item.quantity,
+                    "design": item.displayed_design,
+                    "cake_messages": item.displayed_cake_messages,
+                    "cake_message_edited_at": (
+                        item.cake_message_edited_at.isoformat() if item.cake_message_edited_at else None
+                    ),
+                    "unavailable_choice": item.unavailable_choice,
+                    "unavailable_offer": item.unavailable_offer,
+                    "box_group": item.box_group,
                 }
-                for item in order.items.all()
+                for item in order.items.all() if not item.shortage_refunded
             ],
             "special_note": order.special_note or "",
         }
+        if existing:
+            existing.payload_json = json.dumps(payload, sort_keys=True)
+            existing.print_status = "pending"
+            return existing, False
         alert = KitchenAlert(
             order_id=order.id,
             branch_id=order.branch_id,

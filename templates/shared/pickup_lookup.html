@@ -1,0 +1,58 @@
+{% extends base_template %}
+{% block title %}Pickup Lookup{% endblock %}
+{% block content %}
+<div class="card" style="max-width:36rem">
+  <h1 class="card-header">Find a pickup order</h1>
+  <div class="card-body">
+    <form method="post" class="mb-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="form-group">
+        <span class="form-label">Collection code</span>
+        <input name="collection_code" class="form-control" maxlength="8" pattern="[A-Fa-f0-9]{8}" autocapitalize="characters" autocomplete="off" required>
+      </label>
+      <button class="btn btn-primary" type="submit">Find order</button>
+    </form>
+    {% if lookup %}
+      <h2>Order #{{ lookup.order_number }}</h2>
+      <p>{{ lookup.customer.name if lookup.customer else '' }} · {{ lookup.delivery_slot or '' }}</p>
+      {% if collected_at %}
+      <p class="badge badge-green">Collected · <time datetime="{{ collected_at.isoformat() }}">{{ collected_at.strftime('%d %b %Y, %I:%M %p %Z') }}</time></p>
+      {% elif lookup.pickup_is_ready %}
+      {% if lookup.pickup_shelf and lookup.pickup_package_count %}
+      <p class="mt-2"><strong>Shelf {{ lookup.pickup_shelf }}</strong> · {{ lookup.pickup_package_count }} {{ 'package' if lookup.pickup_package_count == 1 else 'packages' }}</p>
+      {% endif %}
+      <details class="detail-card mt-2" {% if not lookup.pickup_shelf or not lookup.pickup_package_count %}open{% endif %}>
+        <summary>{{ 'Edit shelf and package count' if lookup.pickup_shelf else 'Stage this order for pickup' }}</summary>
+      <form method="post" class="mt-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="collection_code" value="{{ lookup.collection_code }}">
+        <label class="form-group"><span class="form-label">Shelf location</span><input class="form-control" name="pickup_shelf" value="{{ lookup.pickup_shelf or '' }}" maxlength="80" required></label>
+        <label class="form-group"><span class="form-label">Package count</span><input class="form-control" type="number" name="pickup_package_count" min="1" max="999" value="{{ lookup.pickup_package_count or '' }}" required></label>
+        <button class="btn btn-outline btn-sm" name="action" value="stage">Save shelf and packages</button>
+      </form>
+      </details>
+      {% if lookup.pickup_shelf and lookup.pickup_package_count %}
+      <form method="post" class="mt-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="collection_code" value="{{ lookup.collection_code }}">
+        {% if lookup.payment_status != 'PAID' and lookup.payment_method == 'COD' %}
+        <label class="form-group"><input type="checkbox" name="cash_received" value="1" required> Received ₹{{ '%.2f'|format(lookup.total) }} at the counter</label>
+        {% endif %}
+        <button class="btn btn-primary" name="action" value="collect">Mark collected</button>
+      </form>
+      {% endif %}
+      {% endif %}
+      <ul>
+        {% for item in lookup.items.all() %}
+        <li>{{ item.quantity }} × {{ item.product_name }}{% if item.variant_name %} · {{ item.variant_name }}{% endif %}{% include 'shared/_personalized_order_item.html' %}</li>
+        {% endfor %}
+      </ul>
+      {% if base_template == 'admin/base_admin.html' %}
+      <a href="{{ url_for('admin.order_detail', order_id=lookup.id) }}" class="btn btn-outline mt-2">Open order</a>
+      {% endif %}
+    {% elif request.method == 'POST' %}
+      <p role="status">No ready pickup matches this code at your branch.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

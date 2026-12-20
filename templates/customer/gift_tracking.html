@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Track your gift · {{ bakery_name }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css') }}">
+</head>
+<body>
+  <main class="page-wrap">
+    <section class="container" style="max-width:38rem">
+      <p class="text-muted mb-2">{{ bakery_name }}</p>
+      <article class="card">
+        <div class="card-body">
+          <h1 class="section-title mb-2">{{ status_label }}</h1>
+          {% if delivery_date %}
+          <p class="mb-3"><strong>Delivery window</strong><br>{{ delivery_date.strftime('%d %B %Y') }}{% if delivery_window %} · {{ delivery_window }}{% endif %}</p>
+          {% endif %}
+          {% if store_details.phone_tel %}
+          <a class="btn btn-outline" href="tel:{{ store_details.phone_tel }}">Call the bakery</a>
+          {% endif %}
+        </div>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

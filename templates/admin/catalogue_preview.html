@@ -1,0 +1,22 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Catalogue preview{% endblock %}
+{% block content %}
+<h1 class="section-title mb-2">Catalogue preview</h1>
+<p class="mb-3">{{ 'Currently published' if product.is_active else 'Currently offline' }}</p>
+<div class="page-grid">
+  <section class="card card-body">
+    <h2>Shop card</h2>
+    <img class="product-img" src="{{ product.image_src }}" alt="{{ product.name }}">
+    <h3>{{ product.name }}</h3>
+    <p>From {{ format_inr(product.current_price) }}</p>
+  </section>
+  <section class="card card-body">
+    <h2>{{ product.name }}</h2>
+    <p>{{ product.description or '' }}</p>
+    <h3 class="mt-2">Sizes and current prices</h3>
+    <ul>{% for variant, price in variants %}<li>{{ variant.name }} · {{ format_inr(price) }}</li>{% endfor %}</ul>
+    {% if product.seasonal_price is not none %}<p class="mt-2">Seasonal price {{ format_inr(product.seasonal_price) }} · {{ product.seasonal_from }} to {{ product.seasonal_until }}</p>{% endif %}
+  </section>
+</div>
+<a class="btn btn-outline mt-2" href="{{ url_for('admin.edit_product', product_id=product.id) }}">Back to product</a>
+{% endblock %}

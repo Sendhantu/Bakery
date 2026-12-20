@@ -1,0 +1,34 @@
+{% set current_choice = item.unavailable_choice or {} %}
+{% set has_alternatives = alternatives or offered and offered.variant_id %}
+<fieldset class="unavailable-choice-group">
+  <legend class="form-label">If this item is unavailable</legend>
+  <div class="unavailable-choice-options">
+    {% for value, label in [('call', 'Call me'), ('refund', 'Refund this item'), ('alternative', 'Approve this alternative' if offered else 'Approve a named alternative')] %}
+    {% if value != 'alternative' or has_alternatives %}
+    <label><input type="radio" name="unavailable_action" value="{{ value }}" {% if current_choice.action == value %}checked{% endif %} required>{{ label }}</label>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% if offered and offered.variant_id %}
+    <input type="hidden" name="alternative_id" value="{{ offered.variant_id }}">
+    <div class="unavailable-alternative">
+      <span class="text-sm text-muted">Proposed alternative</span> <strong>{{ offered.name }}</strong>
+      {% set quoted_difference = offered.get('price_difference', offer_price_differences.get(item.id) if offer_price_differences is defined else none) %}
+      {% if quoted_difference is not none %}
+      {% set difference = quoted_difference|float %}
+      <p class="text-sm">{{ ('₹%.2f more'|format(difference)) if difference > 0 else (('₹%.2f less'|format(-difference)) if difference < 0 else 'Same item price') }}{% if difference %} before GST{% endif %}</p>
+      {% endif %}
+    </div>
+  {% elif alternatives %}
+    <label class="form-group mt-2">
+      <span class="form-label">Alternative product and size</span>
+      <select class="form-control" name="alternative_id">
+        <option value="">Choose an alternative</option>
+        {% for option in alternatives if option.id != item.variant_id %}
+        {% set difference = (option.current_price - item.price) * item.quantity %}
+        <option value="{{ option.id }}" {% if current_choice.variant_id == option.id %}selected{% endif %}>{{ option.product.name }} · {{ option.name }} · {{ ('₹%.2f more'|format(difference)) if difference > 0 else (('₹%.2f less'|format(-difference)) if difference < 0 else 'Same item price') }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  {% endif %}
+</fieldset>

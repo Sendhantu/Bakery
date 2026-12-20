@@ -202,5 +202,22 @@ def emit_delivery_assignment(agent_id, order_id=None):
     _emit("delivery_assignment", payload, [delivery_agent_room(agent_id)])
 
 
+def emit_delivery_location(agent):
+    """Broadcast a rider's latest GPS fix to admin dashboards.
+
+    Only called when a device actually reports coordinates, so admin map views
+    never receive synthetic positions.
+    """
+    payload = {
+        "agent_id": agent.id,
+        "name": agent.name,
+        "latitude": agent.current_latitude,
+        "longitude": agent.current_longitude,
+        "last_location_at": _isoformat(agent.last_location_at),
+        "branch_id": agent.branch_id,
+    }
+    _emit("delivery_location_updated", payload, ["admin", delivery_agent_room(agent.id)])
+
+
 def emit_analytics_updated(summary=None):
     _emit("analytics_updated", {"summary": summary or {}}, ["admin"])

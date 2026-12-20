@@ -8,6 +8,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from models import db, Delivery, DeliveryAgent, Order, User, can_transition_order_status, get_allowed_order_statuses
 from clock import utcnow
+from utils.formatters import parse_coordinate
+from app import csrf
 
 delivery_bp = Blueprint('delivery', __name__)
 
@@ -63,6 +65,7 @@ def get_delivery_dashboard_context():
     assigned = []
     delivered_today = 0
     completed_count = 0
+    available = []
     if agent:
         assigned = Delivery.query.filter_by(agent_id=agent.id)\
                      .filter(Delivery.status != 'DELIVERED')\
@@ -77,9 +80,18 @@ def get_delivery_dashboard_context():
         delivered_today = Delivery.query.filter_by(agent_id=agent.id, status='DELIVERED').filter(
             db.func.date(Delivery.delivered_time) == utcnow().date()
         ).count()
+        # Available orders: READY_FOR_DISPATCH orders with no agent assigned yet.
+        ready_orders = Order.query.filter(
+            Order.status == 'READY_FOR_DISPATCH', Order.fulfillment_type == 'DELIVERY',
+        ).all()
+        for o in ready_orders:
+            d = o.delivery
+            if d is None or d.agent_id is None:
+                available.append(o)
     return dict(
         agent=agent,
         assigned=assigned,
+        available_orders=available,
         assigned_count=len(assigned),
         completed_count=completed_count,
         delivered_today=delivered_today,
@@ -181,6 +193,77 @@ def update_status(order_id):
     return redirect(url_for('delivery.order_detail', order_id=order.id))
 
 
+@delivery_bp.route('/order/<int:order_id>/accept', methods=['POST'])
+@delivery_required
+def accept_order(order_id):
+    agent = get_current_delivery_agent()
+    if agent is None:
+        flash('No delivery agent profile found.', 'warning')
+        return redirect(url_for('delivery.dashboard'))
+
+    order = db.session.get(Order, order_id)
+    if order is None or order.status != 'READY_FOR_DISPATCH' or order.bulk_destinations:
+        flash('This order is no longer available.', 'warning')
+        return redirect(url_for('delivery.dashboard'))
+
+    now = utcnow()
+    claimed = db.session.query(Order).filter(
+        Order.id == order_id,
+        Order.status == 'READY_FOR_DISPATCH',
+        Order.accepted_by_delivery_agent_id.is_(None),
+    ).update(
+        {
+            Order.accepted_by_delivery_agent_id: agent.id,
+            Order.accepted_at: now,
+            Order.version: Order.version + 1,
+        },
+        synchronize_session=False,
+    )
+
+    if claimed != 1:
+        db.session.rollback()
+        flash('Another agent already accepted this order.', 'warning')
+        return redirect(url_for('delivery.dashboard'))
+
+    try:
+        delivery = Delivery.query.filter_by(order_id=order_id).first()
+        if delivery is None:
+            delivery = Delivery(order_id=order_id, agent_id=agent.id, assigned_time=now)
+            db.session.add(delivery)
+        else:
+            delivery.agent_id = agent.id
+            delivery.assigned_time = now
+        delivery.accepted_at = now
+        if delivery.status in (None, 'UNASSIGNED', 'PENDING'):
+            delivery.status = 'ASSIGNED'
+        agent.availability = False
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('delivery_accept_failed order_id=%s', order_id)
+        flash('Unable to accept this order right now.', 'danger')
+        return redirect(url_for('delivery.dashboard'))
+
+    try:
+        get_container().route_planning_service.plan_for_agent(
+            agent, Delivery.query.filter_by(agent_id=agent.id, status='ASSIGNED').all()
+        )
+    except Exception:
+        current_app.logger.exception('delivery_route_plan_failed agent_id=%s', agent.id)
+
+    from realtime.events import emit_delivery_assignment
+
+    emit_delivery_assignment(agent.id, order_id=order_id)
+    get_container().push_service.send_to_user(
+        current_user.id,
+        'Order accepted',
+        f'Order #{order.order_number} is now assigned to you.',
+        data={'order_id': order_id},
+    )
+    flash(f'Order #{order.order_number} accepted.', 'success')
+    return redirect(url_for('delivery.order_detail', order_id=order_id))
+
+
 @delivery_bp.route('/order/<int:order_id>/collect-payment', methods=['POST'])
 @delivery_required
 def collect_payment(order_id):
@@ -246,6 +329,38 @@ def collect_payment(order_id):
 
     flash('COD payment marked as collected.', 'success')
     return redirect(url_for('delivery.order_detail', order_id=order.id))
+
+
+@delivery_bp.route('/location', methods=['POST'])
+@delivery_required
+@csrf.exempt
+def update_location():
+    """Record a rider's real GPS fix. No synthetic fallback is ever stored."""
+    agent = get_current_delivery_agent()
+    if agent is None:
+        return jsonify(ok=False, error="No delivery profile linked to this account."), 403
+
+    payload = request.get_json(silent=True) or request.form
+    latitude = parse_coordinate(payload.get('latitude'), -90, 90)
+    longitude = parse_coordinate(payload.get('longitude'), -180, 180)
+    if latitude is None or longitude is None:
+        return jsonify(ok=False, error="Valid latitude and longitude are required."), 400
+
+    agent.current_latitude = latitude
+    agent.current_longitude = longitude
+    agent.last_location_at = utcnow()
+    db.session.commit()
+
+    from realtime.events import emit_delivery_location
+
+    emit_delivery_location(agent)
+
+    return jsonify(
+        ok=True,
+        latitude=latitude,
+        longitude=longitude,
+        last_location_at=agent.last_location_at.isoformat(),
+    )
 
 
 @delivery_bp.route('/history')

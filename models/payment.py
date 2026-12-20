@@ -175,10 +175,14 @@ class Refund(db.Model):
     __tablename__ = "refunds"
     id = db.Column(db.Integer, primary_key=True)
     order_id = db.Column(db.Integer, db.ForeignKey("orders.id"), nullable=False)
+    order_item_id = db.Column(db.Integer, db.ForeignKey("order_items.id", name="fk_refunds_order_item_id"))
+    external_reference = db.Column(db.String(100))
     amount = db.Column(db.Numeric(10, 2), nullable=False)
     reason    = db.Column(db.String(255))
     status    = db.Column(db.String(30), default="PENDING")
     timestamp = db.Column(db.DateTime, default=utcnow)
+
+    __table_args__ = (db.Index("uq_refunds_external_reference", "external_reference", unique=True),)
 
 
 class Coupon(db.Model):

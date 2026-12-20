@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from clock import utcnow
@@ -82,6 +83,36 @@ def test_sales_performance_counts_paid_delivered_units_only(
     top = top_selling_product("custom", start_date=start, end_date=end)
     assert top["by_units"]["units_sold"] == 4
     assert top["by_revenue"]["revenue"] == 400.0
+
+
+def test_analytics_periods_return_revenue_for_their_date_ranges(
+    db_session,
+    order_factory,
+    monkeypatch,
+):
+    from services import analytics_service
+
+    now = datetime(2026, 10, 7, 12)
+    monkeypatch.setattr(analytics_service, "utcnow", lambda: now)
+    orders = [
+        (0, Decimal("100")),
+        (1, Decimal("200")),
+        (5, Decimal("300")),
+        (40, Decimal("400")),
+    ]
+    for days_ago, amount in orders:
+        order = order_factory(
+            status="DELIVERED",
+            payment_status="PAID",
+            total=amount,
+        )
+        order.placed_at = now - timedelta(days=days_ago)
+    db_session.commit()
+
+    assert total_revenue("today") == Decimal("100.00")
+    assert total_revenue("week") == Decimal("300.00")
+    assert total_revenue("month") == Decimal("600.00")
+    assert total_revenue("year") == Decimal("1000.00")
 
 
 def test_finance_consistency_check_flags_missing_ledger_transaction(

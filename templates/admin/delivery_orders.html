@@ -1,0 +1,66 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Orders — Admin{% endblock %}
+{% block content %}
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Delivery Orders</h1>
+      <p class="section-subtitle" style="margin-bottom:0">Track every home-delivery order for {{ branch_scope_label }} and its assigned rider.</p>
+    </div>
+    <a href="{{ url_for('admin.delivery_overview') }}" class="btn btn-outline">Delivery Overview</a>
+  </div>
+</section>
+
+<div class="card mb-4">
+  <div class="card-body">
+    <form method="GET" action="{{ url_for('admin.delivery_orders') }}" class="form-row">
+      <div class="form-group">
+        <label class="form-label">Status</label>
+        <select class="form-control" name="status" onchange="this.form.submit()">
+          {% for value, label in status_choices %}
+          <option value="{{ value }}" {% if status_filter == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">Delivery Queue</div>
+  <div class="table-responsive">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Order</th>
+          <th>Customer</th>
+          <th>Phone</th>
+          <th>Placed</th>
+          <th>Delivery Slot</th>
+          <th>Status</th>
+          <th>Rider</th>
+          <th>Fee</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for order in orders %}
+        {% set delivery = order.delivery %}
+        <tr>
+          <td><a href="{{ url_for('admin.order_detail', order_id=order.id) }}">{{ order.order_number }}</a></td>
+          <td>{{ order.customer.name if order.customer else 'Guest' }}</td>
+          <td>{{ order.phone or (order.customer.phone if order.customer else '-') }}</td>
+          <td>{{ order.placed_at.strftime('%d %b %H:%M') if order.placed_at else '-' }}</td>
+          <td>{{ order.delivery_slot or (order.delivery_date.strftime('%d %b') if order.delivery_date else '-') }}</td>
+          <td><span class="admin-status-badge" data-status="{{ (order.status or 'unknown')|lower }}">{{ (order.status or 'UNKNOWN')|replace('_', ' ')|title }}</span></td>
+          <td>{% if order.delivery and order.delivery.agent %}{{ order.delivery.agent.name }}{% else %}<span class="text-muted">Unassigned</span>{% endif %}</td>
+          <td>₹{{ '%.0f'|format(order.delivery_charge or 0) }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8" class="text-center text-muted">No delivery orders match this filter.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

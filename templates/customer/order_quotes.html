@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block title %}My quotes{% endblock %}
+{% block content %}
+<main class="page-wrap"><div class="container" style="max-width:48rem">
+<h1 class="section-title mb-2">My quotes</h1>
+{% for quote in quotes %}
+<div class="card card-body mb-2">
+  <h2>{{ quote.inquiry.company_name }} · Revision {{ quote.version }}</h2>
+  <p>{{ quote.status|title }} · ₹{{ '%.2f'|format(quote.total) }} · Valid through {{ quote.validity_date }}</p>
+  <a href="{{ url_for('customer.shared_order_quote', token=quote_share_token(quote)) }}">Review quote</a>
+</div>
+{% else %}<p>Quotes from the bakery will appear here.</p>{% endfor %}
+</div></main>
+{% endblock %}

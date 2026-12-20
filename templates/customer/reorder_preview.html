@@ -1,0 +1,73 @@
+{% extends 'base.html' %}
+{% block title %}Reorder · {{ bakery_name }}{% endblock %}
+{% block content %}
+<main class="page-wrap">
+  <div class="container" style="max-width:55rem">
+    <h1 class="section-title mb-3">Reorder from #{{ order.order_number }}</h1>
+    {% for group, items in boxes.items() %}
+    <article class="card mb-2">
+      <div class="card-body">
+        <h2>Celebration box {{ group }}</h2>
+        <ul class="mb-2">
+          {% for item in items %}
+          <li>{{ item.quantity }} × {{ item.product_name }} · {{ item.variant_name }}
+            {% if item.shortage_refunded or box_stock.get(item.variant_id, 0) < item.quantity %}<strong>Unavailable</strong>
+            {% else %}· ₹{{ '%.2f'|format(item.variant.current_price) }} each{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        <a class="btn btn-primary" href="{{ url_for('customer.celebration_box', reorder=order.id, box=group) }}">Review and rebuild box</a>
+      </div>
+    </article>
+    {% endfor %}
+    {% for item, design, quote in cakes %}
+    <article class="card mb-2">
+      <div class="card-body">
+        <h2>Custom cake</h2>
+        <p>{{ item.displayed_design }}</p>
+        {% if quote %}
+        <p class="mb-2">Current price · ₹{{ '%.2f'|format(quote.unit_price) }} each</p>
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="item_id" value="{{ item.id }}">
+          <label class="form-group"><span class="form-label">Date for the new celebration</span><input class="form-control" type="date" name="required_date" min="{{ earliest_date }}" required></label>
+          {% for message in item.displayed_cake_messages %}
+          <label class="form-group">
+            <span class="form-label">New message for cake {{ loop.index }}</span>
+            {% if message %}<small class="text-muted">Previous wording · {{ message }}</small>{% endif %}
+            <input class="form-control" name="cake_message" maxlength="{{ message_max_length }}">
+          </label>
+          {% endfor %}
+          <button class="btn btn-primary" name="selection" value="cake">Add this design to cart</button>
+        </form>
+        {% else %}
+        <p>The previous design uses an option that is unavailable.</p>
+        <a class="btn btn-outline mt-2" href="{{ url_for('customer.custom_cake') }}">Choose a new design</a>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+    {% if standard %}
+    <article class="card mb-2">
+      <div class="card-body">
+        <h2>Other items</h2>
+        <ul class="mb-2">
+          {% for item, variant in standard %}
+          <li>{{ item.quantity }} × {{ item.product_name }} · {{ item.variant_name }}
+            {% if variant %}· ₹{{ '%.2f'|format(variant.current_price) }} each{% if variant.stock < item.quantity %} · Only {{ variant.stock }} available{% endif %}
+            {% else %}<strong>Unavailable</strong>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-primary" name="selection" value="standard">Add available items to cart</button>
+        </form>
+      </div>
+    </article>
+    {% endif %}
+    {% if not boxes and not cakes and not standard %}<p>There are no items available to reorder.</p>{% endif %}
+    <a class="btn btn-outline" href="{{ url_for('customer.order_detail', order_id=order.id) }}">Back to order</a>
+  </div>
+</main>
+{% endblock %}

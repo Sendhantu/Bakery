@@ -6,6 +6,7 @@ from flask_login import current_user
 ROLE_HIERARCHY = {
     "customer": 10,
     "delivery": 20,
+    "walkin_staff": 25,
     "cashier": 30,
     "kitchen_staff": 40,
     "branch_staff": 45,
@@ -16,6 +17,7 @@ ROLE_HIERARCHY = {
 }
 
 ADMIN_PORTAL_ROLES = {"super_admin", "admin", "branch_manager", "cashier", "kitchen_staff"}
+WALKIN_STAFF_ROLE = "walkin_staff"
 AUDITOR_PORTAL_ROLES = {"auditor"}
 BRANCH_PORTAL_ROLES = {"branch_manager", "branch_staff"}
 ORDER_SCREEN_ROLES = {"cashier"}
@@ -70,6 +72,30 @@ def admin_tier_meets(user, *allowed_tiers):
         return False
     current_level = ADMIN_TIER_HIERARCHY.get(tier, 0)
     return any(current_level >= ADMIN_TIER_HIERARCHY.get(item, 0) for item in allowed)
+
+
+def is_walkin_staff(user):
+    return has_role(user, WALKIN_STAFF_ROLE)
+
+
+def staff_required(view):
+    """Decorator to require an active walk-in staff account.
+
+    Redirects unauthenticated users to the dedicated staff login and rejects
+    any account that does not hold the walk-in staff role (for example admins
+    or customers), keeping the staff portal isolated from the admin portal.
+    """
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not current_user.is_authenticated or not is_walkin_staff(current_user):
+            flash("Staff sign-in required.", "danger")
+            return redirect(url_for("staff.login"))
+        if not getattr(current_user, "is_active", False):
+            flash("This staff account is deactivated.", "danger")
+            return redirect(url_for("staff.login"))
+        return view(*args, **kwargs)
+
+    return wrapped
 
 
 def roles_required(*roles):

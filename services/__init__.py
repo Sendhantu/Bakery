@@ -4,6 +4,8 @@ from .auth_service import AuthService
 from .rbac_service import RbacService
 from .delivery_service import DeliveryService
 from .delivery_zone_service import DeliveryZoneService
+from .delivery_pricing_service import DeliveryPricingService
+from .delivery_schedule_service import DeliveryScheduleService
 from .delivery_cash_service import DeliveryCashService
 from .conversion_service import ConversionService
 from .demand_service import DemandService
@@ -41,6 +43,11 @@ from .query_helpers import (
     get_customer_orders_page,
     get_customer_products_page,
     get_customer_wishlist_page,
+    get_home_offers,
+    get_home_bestsellers,
+    get_home_celebrations,
+    get_home_fresh_bakes,
+    get_home_reviews,
     page_args,
     paginate_query,
 )
@@ -61,6 +68,8 @@ __all__ = [
     "RbacService",
     "DeliveryService",
     "DeliveryZoneService",
+    "DeliveryPricingService",
+    "DeliveryScheduleService",
     "DeliveryCashService",
     "ConversionService",
     "DemandService",
@@ -108,6 +117,11 @@ __all__ = [
     "get_customer_orders_page",
     "get_customer_products_page",
     "get_customer_wishlist_page",
+    "get_home_offers",
+    "get_home_bestsellers",
+    "get_home_celebrations",
+    "get_home_fresh_bakes",
+    "get_home_reviews",
     "page_args",
     "paginate_query",
 ]

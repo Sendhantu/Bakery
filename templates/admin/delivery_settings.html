@@ -39,6 +39,11 @@
           <div class="form-group"><label class="form-label">Minimum Order Value</label><input class="form-control" type="number" step="0.01" name="min_order_value" value="{{ setting.min_order_value }}"></div>
         </div>
         <div class="form-group"><label class="form-label">Extra Fee</label><input class="form-control" type="number" step="0.01" name="extra_fee" value="{{ setting.extra_fee }}"></div>
+        <div class="form-row">
+          <div class="form-group"><label class="form-label">Store Latitude</label><input class="form-control" type="number" step="0.0000001" name="store_latitude" value="{{ setting.store_latitude if setting.store_latitude is not None else '' }}" placeholder="e.g. 13.0827"></div>
+          <div class="form-group"><label class="form-label">Store Longitude</label><input class="form-control" type="number" step="0.0000001" name="store_longitude" value="{{ setting.store_longitude if setting.store_longitude is not None else '' }}" placeholder="e.g. 80.2707"></div>
+        </div>
+        <p class="text-sm text-muted" style="margin-bottom:0.75rem">The bakery's store location used to check whether an address falls inside the delivery radius. Leave these blank to fall back to the app-level STORE_LATITUDE / STORE_LONGITUDE configuration.</p>
         <label style="display:flex;gap:0.5rem;margin-bottom:0.75rem"><input type="checkbox" name="is_delivery_enabled" {% if setting.is_delivery_enabled %}checked{% endif %}> Home delivery enabled</label>
         <label style="display:flex;gap:0.5rem;margin-bottom:1rem"><input type="checkbox" name="is_pickup_enabled" {% if setting.is_pickup_enabled %}checked{% endif %}> Store pickup available</label>
         <button class="btn btn-primary" type="submit">Save Delivery Rules</button>

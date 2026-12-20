@@ -172,6 +172,9 @@ def delivery_serviceability():
         latitude=data.get('latitude'),
         longitude=data.get('longitude'),
         order_subtotal=data.get('subtotal', 0),
+        address_line1=data.get('address_line1'),
+        address_line2=data.get('address_line2'),
+        city=data.get('city'),
     )
     status_code = 200 if result.serviceable else 422
     return jsonify({'ok': result.serviceable, **result.as_dict()}), status_code

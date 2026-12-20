@@ -46,15 +46,20 @@ dependency list.
 
 ### Database
 
-The production database is TiDB, a MySQL-wire-protocol-compatible distributed SQL
-database, accessed through SQLAlchemy and PyMySQL. The code also supports SQLite for
-local development/testing and local offline buffers, but production startup rejects
-SQLite through `forbid_sqlite_in_production`.
+The application database is MySQL, accessed through SQLAlchemy and PyMySQL. TiDB is
+also compatible because it speaks the MySQL protocol. Development and production
+require a MySQL connection; SQLite is reserved for isolated tests and local offline
+buffers.
+
+For the production two-database layout, TiDB is the writable source of truth and
+local MySQL is a one-way replica maintained by TiCDC. See
+[the replica setup guide](docs/tidb-local-mysql-replica.md) for network, bootstrap,
+and changefeed requirements.
 
 TiDB/MySQL-specific handling in the codebase:
 
 - `config/utils.py` normalizes `mysql://` to `mysql+pymysql://`.
-- DB config assembled from `DB_HOST`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` defaults to port `4000`, matching TiDB Cloud's common MySQL endpoint.
+- DB config assembled from `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` defaults to port `3306`; set `DB_PORT=4000` for TiDB Cloud.
 - `DB_SSL_CA`, `DB_SSL_VERIFY_CERT`, and `DB_SSL_VERIFY_IDENTITY` are translated into PyMySQL SSL connect args.
 - Engine options enable `pool_pre_ping`, `pool_recycle`, `pool_size`, `max_overflow`, and `pool_timeout`.
 - Order and inventory updates use row locks such as `db.session.get(..., with_for_update=True)` for stock-sensitive operations.

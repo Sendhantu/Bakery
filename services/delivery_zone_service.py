@@ -13,6 +13,7 @@ from models import (
     DeliveryZoneSetting,
     db,
 )
+from .delivery_pricing_service import DeliveryPricingService
 from utils.formatters import parse_coordinate
 
 
@@ -30,9 +31,13 @@ class ServiceabilityResult:
     eta_minutes: int | None = None
     rule_source: str = "unavailable"
     pickup_available: bool = True
+    free_delivery: bool = False
+    zone: str | None = None
+    reason: str | None = None
 
     def as_dict(self):
         return {
+            "available": self.serviceable,
             "serviceable": self.serviceable,
             "status": self.status,
             "message": self.message,
@@ -42,6 +47,9 @@ class ServiceabilityResult:
             "eta_minutes": self.eta_minutes,
             "rule_source": self.rule_source,
             "pickup_available": self.pickup_available,
+            "free_delivery": self.free_delivery,
+            "zone": self.zone,
+            "reason": self.reason,
         }
 
 
@@ -57,6 +65,11 @@ class DeliveryZoneService:
         latitude=None,
         longitude=None,
         order_subtotal=0,
+        address_line1=None,
+        address_line2=None,
+        city=None,
+        allow_address_resolution=True,
+        coverage_only=False,
     ):
         result = self.check_serviceability(
             branch_id=branch_id,
@@ -64,6 +77,10 @@ class DeliveryZoneService:
             latitude=latitude,
             longitude=longitude,
             order_subtotal=order_subtotal,
+            address_line1=address_line1,
+            address_line2=address_line2,
+            city=city,
+            allow_address_resolution=allow_address_resolution,
         )
         if not result.serviceable:
             raise ValidationError(result.message)
@@ -77,6 +94,11 @@ class DeliveryZoneService:
         latitude=None,
         longitude=None,
         order_subtotal=0,
+        address_line1=None,
+        address_line2=None,
+        city=None,
+        allow_address_resolution=True,
+        coverage_only=False,
     ):
         branch_id = self._resolve_branch_id(branch_id)
         setting = self._setting_for_branch(branch_id)
@@ -91,7 +113,7 @@ class DeliveryZoneService:
 
         subtotal = Decimal(str(order_subtotal or 0)).quantize(Decimal("0.01"))
         min_order = Decimal(str(setting.min_order_value if setting else 0)).quantize(Decimal("0.01"))
-        if subtotal < min_order:
+        if not coverage_only and subtotal < min_order:
             return self._blocked(
                 f"Delivery requires a minimum order value of ₹{min_order:.0f}. You can still place a store-pickup order.",
                 branch_id,
@@ -109,6 +131,23 @@ class DeliveryZoneService:
                 pickup_available=pickup_available,
             )
 
+        destination_lat = parse_coordinate(latitude, -90, 90)
+        destination_lng = parse_coordinate(longitude, -180, 180)
+        destination = (
+            (destination_lat, destination_lng)
+            if destination_lat is not None and destination_lng is not None
+            else None
+        )
+
+        if destination is not None:
+            return self._distance_result(
+                branch_id=branch_id,
+                setting=setting,
+                destination=destination,
+                pickup_available=pickup_available,
+                order_subtotal=subtotal,
+            )
+
         branch_rule = self._pincode_rule(normalized_pincode, branch_id)
         if branch_rule and branch_rule.status == "blocked":
             return self._blocked(
@@ -117,17 +156,6 @@ class DeliveryZoneService:
                 "branch_pincode",
                 pickup_available=pickup_available,
             )
-
-        distance_result = self._distance_result(
-            branch_id=branch_id,
-            setting=setting,
-            latitude=latitude,
-            longitude=longitude,
-            pickup_available=pickup_available,
-        )
-        if distance_result is not None:
-            return distance_result
-
         if branch_rule and branch_rule.status in {"supported", "partial"}:
             fee = self._fee_from_rule(branch_rule, setting)
             return ServiceabilityResult(
@@ -143,6 +171,7 @@ class DeliveryZoneService:
                 eta_minutes=branch_rule.estimated_delivery_minutes,
                 rule_source="branch_pincode",
                 pickup_available=pickup_available,
+                free_delivery=fee == 0,
             )
 
         fallback_rule = self._pincode_rule(normalized_pincode, None)
@@ -161,6 +190,7 @@ class DeliveryZoneService:
                 eta_minutes=fallback_rule.estimated_delivery_minutes,
                 rule_source="pincode_fallback",
                 pickup_available=pickup_available,
+                free_delivery=fee == 0,
             )
 
         if normalized_pincode and self._store_pincode() == normalized_pincode:
@@ -173,12 +203,28 @@ class DeliveryZoneService:
                 eta_minutes=30,
                 rule_source="store_pincode",
                 pickup_available=pickup_available,
+                free_delivery=True,
             )
 
+        if allow_address_resolution and (normalized_pincode or address_line1 or address_line2 or city):
+            resolved = self._geocode_destination(
+                address_line1, address_line2, city, normalized_pincode
+            )
+            if resolved is not None:
+                distance_result = self._distance_result(
+                    branch_id=branch_id,
+                    setting=setting,
+                    destination=resolved,
+                    pickup_available=pickup_available,
+                    order_subtotal=subtotal,
+                )
+                if distance_result is not None:
+                    return distance_result
+
         return self._blocked(
-            "We could not validate delivery for this location right now. You can still place a store-pickup order or retry with a pincode/current location.",
+            'We couldn\'t pinpoint this address for delivery. Please verify the pincode or use "Use Exact Location", or place a store-pickup order.',
             branch_id,
-            "unvalidated_location",
+            "unresolved_location",
             pickup_available=pickup_available,
         )
 
@@ -218,25 +264,55 @@ class DeliveryZoneService:
             )
         return setting
 
-    def _distance_result(self, *, branch_id, setting, latitude, longitude, pickup_available):
+    def _distance_result(
+        self,
+        *,
+        branch_id,
+        setting,
+        destination,
+        pickup_available,
+        order_subtotal=0,
+    ):
         origin = self._origin_coordinates(branch_id)
-        destination_lat = parse_coordinate(latitude, -90, 90)
-        destination_lng = parse_coordinate(longitude, -180, 180)
-        if not origin or destination_lat is None or destination_lng is None:
-            return None
+        if origin is None:
+            return self._blocked(
+                "Delivery is not configured for this branch yet. Please try again later or place a store-pickup order.",
+                branch_id,
+                "store_unconfigured",
+                pickup_available=pickup_available,
+            )
 
-        distance = Decimal(str(self._haversine_km(origin[0], origin[1], destination_lat, destination_lng))).quantize(Decimal("0.01"))
-        max_radius = Decimal(str(setting.max_radius_km if setting else 7)).quantize(Decimal("0.01"))
+        destination_lat, destination_lng = destination
+        distance = Decimal(str(
+            self._haversine_km(origin[0], origin[1], destination_lat, destination_lng)
+        )).quantize(Decimal("0.01"))
+
+        pricing_service = DeliveryPricingService(self.config)
+        pricing_max = pricing_service.max_distance(branch_id)
+        if pricing_max is not None:
+            max_radius = pricing_max.quantize(Decimal("0.01"))
+        else:
+            max_radius = Decimal(str(setting.max_radius_km if setting else 7)).quantize(Decimal("0.01"))
         if distance > max_radius:
             return self._blocked(
-                "Direct delivery is currently unavailable at this location. You can still place a store-pickup order.",
+                "Sorry, this address is outside our delivery area. You can still place a store-pickup order.",
                 branch_id,
                 "distance_radius",
                 distance_km=distance,
                 pickup_available=pickup_available,
             )
 
-        fee = self._fee_for_distance(branch_id, distance, setting)
+        breakdown = pricing_service.calculate(
+            branch_id=branch_id,
+            distance_km=distance,
+            subtotal=order_subtotal,
+        )
+        if breakdown is not None:
+            fee = breakdown.fee
+            rule_source = "pricing_zone" if breakdown.rule_source == "zone" else "pricing_base"
+        else:
+            fee = self._fee_for_distance(branch_id, distance, setting)
+            rule_source = "distance"
         return ServiceabilityResult(
             serviceable=True,
             status="paid" if fee > 0 else "free",
@@ -249,8 +325,10 @@ class DeliveryZoneService:
             delivery_fee=fee,
             distance_km=distance,
             eta_minutes=max(30, int(20 + float(distance) * 6)),
-            rule_source="distance",
+            rule_source=rule_source,
             pickup_available=pickup_available,
+            free_delivery=fee == 0,
+            zone=self._zone_label(branch_id, distance),
         )
 
     def _fee_for_distance(self, branch_id, distance, setting):
@@ -269,6 +347,24 @@ class DeliveryZoneService:
         if distance <= free_radius:
             return Decimal("0.00")
         return (Decimal("50.00") + Decimal(str(setting.extra_fee if setting else 0))).quantize(Decimal("0.01"))
+
+    def _zone_label(self, branch_id, distance):
+        bands = (
+            DeliveryDistanceBand.query.filter_by(branch_id=branch_id, is_active=True)
+            .order_by(DeliveryDistanceBand.min_distance_km.asc())
+            .all()
+        )
+        for band in bands:
+            lower = Decimal(str(band.min_distance_km or 0))
+            upper = Decimal(str(band.max_distance_km or 0))
+            if distance > lower and distance <= upper or distance == Decimal("0.00") and lower == 0:
+                return f"{self._trim_km(lower)}-{self._trim_km(upper)} KM"
+        return None
+
+    @staticmethod
+    def _trim_km(value):
+        value = Decimal(str(value))
+        return str(int(value)) if value == value.to_integral_value() else str(value.normalize())
 
     def _fee_from_rule(self, rule, setting):
         if rule.delivery_fee_override is not None:
@@ -290,6 +386,10 @@ class DeliveryZoneService:
             query = query.filter(DeliveryPincodeRule.status == status)
         return query.order_by(DeliveryPincodeRule.branch_id.desc()).first()
 
+    def fulfillment_enabled(self, branch_id=None):
+        setting = self._setting_for_branch(self._resolve_branch_id(branch_id))
+        return (bool(setting.is_pickup_enabled), bool(setting.is_delivery_enabled)) if setting else (True, True)
+
     def _setting_for_branch(self, branch_id):
         return DeliveryZoneSetting.query.filter_by(branch_id=branch_id).first()
 
@@ -304,11 +404,35 @@ class DeliveryZoneService:
         return branch.id if branch else None
 
     def _origin_coordinates(self, branch_id):
+        setting = self._setting_for_branch(branch_id)
+        if setting is not None:
+            setting_lat = parse_coordinate(setting.store_latitude, -90, 90)
+            setting_lng = parse_coordinate(setting.store_longitude, -180, 180)
+            if setting_lat is not None and setting_lng is not None:
+                return setting_lat, setting_lng
+
         config = self._config()
         lat = parse_coordinate(config.get("STORE_LATITUDE"), -90, 90)
         lng = parse_coordinate(config.get("STORE_LONGITUDE"), -180, 180)
         if lat is not None and lng is not None:
             return lat, lng
+        return None
+
+    def _geocode_destination(self, address_line1, address_line2, city, pincode):
+        from utils.maps import address_query, forward_geocode
+
+        query = address_query(address_line1, address_line2, city, pincode)
+        try:
+            if query:
+                result = forward_geocode(query)
+                if result is not None:
+                    return (result["latitude"], result["longitude"])
+            if pincode:
+                result = forward_geocode(pincode)
+                if result is not None:
+                    return (result["latitude"], result["longitude"])
+        except Exception:
+            return None
         return None
 
     def _store_pincode(self):
@@ -333,6 +457,7 @@ class DeliveryZoneService:
             distance_km=distance_km,
             rule_source=source,
             pickup_available=pickup_available,
+            reason=source,
         )
 
     def _config(self):

@@ -1,12 +1,37 @@
 {% extends 'base.html' %}
 {% block title %}Checkout — {{ bakery_name }}{% endblock %}
 {% block content %}
-<div class="page-wrap">
+<div class="page-wrap has-mobile-order-bar">
 <div class="container">
   <h1 class="section-title mb-1">Checkout</h1>
   <p class="text-muted mb-4">Almost there! Confirm how this order should be fulfilled.</p>
+  <ol class="checkout-progress" aria-label="Checkout steps">
+    <li class="is-current"><span>1</span> Delivery details</li>
+    <li><span>2</span> Schedule</li>
+    <li><span>3</span> Payment</li>
+  </ol>
 
-  <form method="POST" action="{{ url_for('customer.checkout') }}">
+  {% if checkout_recovery %}
+  <section class="card mb-3" id="checkout-recovery" aria-labelledby="checkout-recovery-heading">
+    <div class="card-body">
+      <h2 id="checkout-recovery-heading">Check your checkout details</h2>
+      <p id="checkout-recovery-error" role="alert">{{ checkout_recovery.error }}</p>
+      <button type="button" class="btn btn-outline btn-sm mt-2" data-focus-checkout-field>Go to field</button>
+      {% if checkout_recovery.suggestions %}
+      <p class="mt-2 mb-1"><strong>Next available windows</strong></p>
+      <div class="flex gap-2 flex-wrap">
+        {% for option in checkout_recovery.suggestions %}
+        <button type="button" class="btn btn-outline btn-sm" data-choose-window data-date="{{ option.date }}" data-slot="{{ option.slot }}" data-pickup="{{ 'yes' if option.pickup else 'no' }}">{{ option.date }} · {{ option.slot }}</button>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+  {% for item in cart_items if item.cake_messages is not none %}
+  <form id="checkout-message-form-{{ item.cart_id }}" method="post" action="{{ url_for('customer.save_cart_cake_messages') }}" data-inline-cake-message></form>
+  {% endfor %}
+  <form id="checkout-form" method="POST" action="{{ url_for('customer.checkout') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <div class="page-grid page-grid-checkout">
 
@@ -35,6 +60,10 @@
             </label>
             {% endif %}
           </div>
+          <label class="gift-checkout-toggle" id="checkout-gift-option">
+            <input type="checkbox" name="is_gift" value="1" id="checkout-gift-toggle" aria-controls="gift-recipient-fields">
+            <span><strong>It’s a gift</strong><small>Send to someone else</small></span>
+          </label>
           {% if dine_in_context %}
           <div class="badge badge-green mt-2">Ordering for {{ dine_in_context.table.display_name }}</div>
           <p class="text-sm text-muted mt-1">Dine-in is available only for the validated QR table session. Delivery charges and radius checks are not applied.</p>
@@ -46,10 +75,19 @@
 
       <!-- Delivery Address -->
       <div class="card" id="checkout-address-card">
-        <div class="card-header">📍 Delivery Address</div>
+        <div class="card-header" id="checkout-address-heading">Delivery address</div>
         <div class="card-body">
+          <div class="hidden" id="gift-recipient-fields">
+            <div class="gift-receipt-address mb-2"><span class="text-sm text-muted">Buyer’s receipt email</span><strong>{{ current_user.email }}</strong></div>
+            <p class="text-sm text-muted mb-2">The recipient’s delivery email leaves out prices.</p>
+            <div class="form-row">
+              <label class="form-group"><span class="form-label">Recipient name</span><input class="form-control" name="gift_recipient_name" maxlength="120" data-gift-required></label>
+              <label class="form-group"><span class="form-label">Recipient email</span><input class="form-control" type="email" name="gift_recipient_email" maxlength="254" data-gift-required></label>
+            </div>
+            <label class="form-group"><span class="form-label">Gift note</span><textarea class="form-control" name="gift_note" rows="2" maxlength="500"></textarea></label>
+          </div>
           {% if saved_addresses %}
-          <div class="form-group">
+          <div class="form-group" id="checkout-saved-address-options">
             <label class="form-label">Choose a saved address or enter a new one</label>
             <div class="saved-address-list">
               {% for address in saved_addresses %}
@@ -90,32 +128,32 @@
           {% endif %}
           <div id="checkout-new-address-fields"{% if selected_address_id %} class="hidden"{% endif %}>
           <div class="form-group">
-            <label class="form-label">Address Label</label>
+            <label class="form-label" for="checkout-address-label">Address Label</label>
             <input class="form-control" id="checkout-address-label" name="address_label" value="{{ '' if selected_address_id else (checkout_address.label or '') }}" placeholder="Home, Office, Parents"{% if selected_address_id %} disabled{% endif %}>
           </div>
           <div class="form-group">
-            <label class="form-label">Address Line 1 *</label>
+            <label class="form-label" for="checkout-address-line1">Address Line 1 *</label>
             <input class="form-control" id="checkout-address-line1" name="address_line1" data-required-for-new-address="true"{% if not selected_address_id %} required{% endif %} placeholder="House/Flat No., Street" value="{{ '' if selected_address_id else (checkout_address.address_line1 or '') }}"{% if selected_address_id %} disabled{% endif %}>
           </div>
           <div class="form-group">
-            <label class="form-label">Address Line 2</label>
+            <label class="form-label" for="checkout-address-line2">Address Line 2</label>
             <input class="form-control" id="checkout-address-line2" name="address_line2" placeholder="Landmark, Area" value="{{ '' if selected_address_id else (checkout_address.address_line2 or '') }}"{% if selected_address_id %} disabled{% endif %}>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label class="form-label">City *</label>
+              <label class="form-label" for="checkout-city">City *</label>
               <input class="form-control" id="checkout-city" name="city" data-required-for-new-address="true"{% if not selected_address_id %} required{% endif %} placeholder="City" value="{{ '' if selected_address_id else (checkout_address.city or '') }}"{% if selected_address_id %} disabled{% endif %}>
             </div>
             <div class="form-group">
-              <label class="form-label">PIN Code *</label>
+              <label class="form-label" for="checkout-pincode">PIN Code *</label>
               <input class="form-control" id="checkout-pincode" name="pincode" data-required-for-new-address="true"{% if not selected_address_id %} required{% endif %} placeholder="6-digit PIN" maxlength="6" value="{{ '' if selected_address_id else (checkout_address.pincode or '') }}"{% if selected_address_id %} disabled{% endif %}>
             </div>
           </div>
           <div class="form-group">
-            <label class="form-label">Contact Phone *</label>
+            <label class="form-label" id="checkout-phone-label" for="checkout-phone">Contact Phone *</label>
             <input class="form-control" id="checkout-phone" name="phone" data-required-for-new-address="true"{% if not selected_address_id %} required{% endif %} value="{{ '' if selected_address_id else (checkout_address.phone or current_user.phone or '') }}" placeholder="+91 9999999999"{% if selected_address_id %} disabled{% endif %}>
           </div>
-          <div style="display:flex;flex-direction:column;gap:0.6rem">
+          <div id="checkout-save-address-options">
             <label style="display:flex;align-items:center;gap:0.55rem;font-size:0.9rem;color:var(--text-muted)">
               <input type="checkbox" name="save_address_for_future" style="accent-color:var(--brown)"{% if selected_address_id %} disabled{% endif %}>
               Save this address for future orders
@@ -188,7 +226,7 @@
                 <label class="form-label">Time Slot *</label>
                 <select class="form-control" name="time_slot" required id="delivery_time_slot">
                   <option value="">— Select Slot —</option>
-                  {% for slot in time_slots %}
+                  {% for slot in delivery_time_slots %}
                   <option value="{{ slot }}" data-slot-start="{{ slot.split(' - ')[0] if ' - ' in slot else slot }}">{{ slot }}</option>
                   {% endfor %}
                 </select>
@@ -300,7 +338,7 @@
           </div>
           <div class="form-group">
             <label class="form-label">Special Instructions</label>
-            <textarea class="form-control" name="special_note" placeholder="Write message on cake, allergen info, etc."></textarea>
+            <textarea class="form-control" name="special_note" placeholder="Delivery or preparation instructions"></textarea>
           </div>
         </div>
       </div>
@@ -347,29 +385,13 @@
             <span style="font-weight:500">{{ label }}</span>
           </label>
           {% endfor %}
-          <p class="text-sm text-muted">💡 Simulated payment — COD means pay on delivery. UPI/Card are demo flows.</p>
+          <p class="text-sm text-muted" id="checkout-payment-note">Pay on delivery or arrange an online payment with the bakery.</p>
         </div>
       </div>
-    </div>
-
-    <!-- RIGHT: Order Summary -->
-    <div class="sticky-panel">
+      {% if checkout_addons %}
       <div class="card">
-        <div class="card-header">📦 Order Summary</div>
-        <div class="card-body" style="padding-bottom:0">
-          <p class="text-sm text-muted" style="margin-bottom:0.85rem">Product prices are shown before GST. Tax is calculated separately at checkout.</p>
-          {% for item in cart_items %}
-          {% set price = item.variant.current_price if item.variant else item.product.current_price %}
-          <div class="flex justify-between items-center mb-2">
-            <div>
-              <span style="font-size:0.9rem;font-weight:500">{{ item.product.name }}</span>
-              {% if item.variant %}<span class="text-sm text-muted"> · {{ item.variant.name }}</span>{% endif %}
-              <span class="text-sm text-muted"> ×{{ item.quantity }}</span>
-            </div>
-            <span style="font-weight:600">₹{{ (price * item.quantity)|int }}</span>
-          </div>
-          {% endfor %}
-          {% if checkout_addons %}
+        <div class="card-header">🎉 Recommended add-ons</div>
+        <div class="card-body">
           <div class="checkout-addons">
             <div class="checkout-addons-header">
               <span>Recommended add-ons</span>
@@ -388,7 +410,58 @@
             {% endfor %}
             <p class="text-sm text-muted" style="margin:0.75rem 0 0">Selected add-ons are included before GST and final order total are calculated.</p>
           </div>
-          {% endif %}
+        </div>
+      </div>
+      {% endif %}
+    </div>
+
+    <!-- RIGHT: Order Summary -->
+    <div class="sticky-panel">
+      <div class="card">
+      <div class="card-header">📦 Review your order</div>
+        <div class="card-body" style="padding-bottom:0">
+          <p class="text-sm text-muted" style="margin-bottom:0.85rem">Check quantities and item options here. Delivery, discounts, and tax are shown in the total below.</p>
+          {% for item in cart_items %}
+          <div class="checkout-review-line mb-2">
+            <div>
+              <span style="font-size:0.9rem;font-weight:500">{{ item.product.name }}</span>
+              {% if item.variant %}<span class="text-sm text-muted"> · {{ item.variant.name }}</span>{% endif %}
+              <span class="text-sm text-muted"> ×{{ item.quantity }}</span>
+              {% if item.display_name %}<p class="text-sm">{{ item.display_name }}</p>{% endif %}
+              {% for component in item.box_components %}
+              <p class="text-sm">{{ component.quantity }} × {{ component.label }}</p>
+              {% endfor %}
+              {% if item.cake_messages is not none %}
+              {% set message_form = 'checkout-message-form-' ~ item.cart_id %}
+              <div class="checkout-cake-messages" data-message-editor="{{ message_form }}">
+                <input type="hidden" form="{{ message_form }}" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" form="{{ message_form }}" name="cart_id" value="{{ item.cart_id }}">
+                <input type="hidden" form="{{ message_form }}" name="return_to" value="checkout">
+                {% for message in item.cake_messages %}
+                <details class="checkout-cake-row">
+                  <summary>
+                    <span><strong>Cake {{ loop.index }}</strong>{% if item.variant %}<small>{{ item.variant.name }}</small>{% endif %}
+                    <span data-saved-wording>{{ message or 'No message added' }}</span></span>
+                    <span class="checkout-cake-action">Edit message</span>
+                  </summary>
+                  <label class="form-group mt-2"><span class="form-label">Message for cake {{ loop.index }}</span>
+                    <input class="form-control" form="{{ message_form }}" name="cake_message" value="{{ message }}" maxlength="{{ message_max_length }}">
+                  </label>
+                  <button class="btn btn-outline btn-sm" form="{{ message_form }}" type="submit">Save message</button>
+                </details>
+                {% endfor %}
+                <p class="text-sm" data-cake-save-status role="status"></p>
+              </div>
+              {% endif %}
+              {% if item.unavailable_choice %}
+              <p class="text-sm">If unavailable · {{ item.unavailable_choice.label }}{% if item.unavailable_choice.name %} · {{ item.unavailable_choice.name }}{% endif %}</p>
+              {% endif %}
+            </div>
+            <span style="font-weight:600">₹{{ '%.2f'|format(item.line_total) }}</span>
+          </div>
+          {% endfor %}
+          <a class="btn btn-ghost btn-sm mb-2" href="{{ url_for('customer.cart') }}">Edit cart items</a>
+
         </div>
         <div class="divider" style="margin:0"></div>
         <div class="card-body">
@@ -396,7 +469,7 @@
           <div class="form-group">
             <label class="form-label">Coupon Code</label>
             <div class="flex gap-2">
-              <input class="form-control" type="text" id="coupon_code" name="coupon_code" placeholder="e.g. WELCOME10">
+              <input class="form-control" type="text" id="coupon_code" name="coupon_code" value="{{ session.get('cart_offer','') }}" placeholder="e.g. WELCOME10">
               <button type="button" id="apply-coupon-btn" class="btn btn-outline" style="flex-shrink:0">Apply</button>
             </div>
             <div id="coupon-msg" class="text-sm mt-1"></div>
@@ -431,12 +504,12 @@
           <div class="divider"></div>
           <div class="flex justify-between mb-2">
             <span class="text-muted">Product Subtotal</span>
-            <span id="subtotal-value" data-value="{{ subtotal }}">₹{{ subtotal|int }}</span>
+            <span id="subtotal-value" data-value="{{ subtotal }}">₹{{ '%.2f'|format(subtotal) }}</span>
           </div>
           {% if discount > 0 %}
           <div class="flex justify-between mb-2" style="color:var(--sage)">
             <span>🌟 Member Discount</span>
-            <span>−₹{{ discount|int }}</span>
+            <span id="checkout-member-discount">−₹{{ '%.2f'|format(discount) }}</span>
           </div>
           {% endif %}
           <div id="coupon-discount-row" class="flex justify-between mb-2" style="color:var(--sage);display:none">
@@ -453,7 +526,7 @@
           </div>
           <div class="flex justify-between mb-2">
             <span class="text-muted">GST <small id="checkout-tax-rate-label">({{ gst_rate|round(3) }}%)</small></span>
-            <span id="checkout-tax-value" data-gst-rate="{{ gst_rate }}" data-gst-amount="{{ gst_amount }}">₹{{ gst_amount|int }}</span>
+            <span id="checkout-tax-value" data-gst-rate="{{ gst_rate }}" data-gst-amount="{{ gst_amount }}">₹{{ '%.2f'|format(gst_amount) }}</span>
           </div>
           <p class="text-sm text-muted" id="checkout-tax-note" style="margin-bottom:0.75rem">
             Calculated on taxable product value ₹{{ taxable_amount|int }} before delivery and after product discounts.
@@ -473,7 +546,7 @@
                   data-delivery-threshold="{{ delivery_threshold }}"
                   data-gst-rate="{{ gst_rate }}"
                   style="font-family:var(--font-display);font-size:1.4rem;font-weight:700;color:var(--caramel)">
-              ₹{{ total|int }}
+              ₹{{ '%.2f'|format(total) }}
             </span>
           </div>
           {% set free_delivery_banner_id = 'checkout-free-delivery-note' %}
@@ -481,7 +554,7 @@
           <div class="checkout-payable-note">
             Order of operations: membership, coupon, and loyalty discounts apply first; gift card balance is deducted from the remaining payable when you place the order.
           </div>
-          <button type="submit" class="btn btn-primary btn-block btn-lg">
+          <button type="submit" class="btn btn-primary btn-block btn-lg order-desktop-action">
             🎉 Place Order
           </button>
         </div>
@@ -508,6 +581,116 @@
     </div>
   </div>
   </form>
+  {% set total_label = 'Estimated total' %}
+  {% set total_source = 'order-total' %}
+  {% set total_display = '₹%.2f'|format(total) %}
+  {% set breakdown = [
+    ('Subtotal', 'subtotal-value', '₹%.2f'|format(subtotal), ''),
+    ('Membership', 'checkout-member-discount', '', 'checkout-member-discount'),
+    ('Coupon', 'coupon-discount-val', '', 'coupon-discount-row'),
+    ('Loyalty', 'loyalty-discount-val', '', 'loyalty-discount-row'),
+    ('GST', 'checkout-tax-value', '₹%.2f'|format(gst_amount), ''),
+    ('Delivery or pickup', 'checkout-fulfillment-charge-value', '₹%.2f'|format(delivery_charge), ''),
+  ] %}
+  {% set action_label = 'Place order' %}
+  {% include 'customer/_mobile_order_bar.html' %}
 </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script>
+  const giftToggle = document.querySelector('#checkout-gift-toggle');
+  const syncGiftCheckout = (clearAddress = false) => {
+    const gift = giftToggle.checked && document.querySelector('[name="fulfillment_type"]:checked')?.value === 'DELIVERY';
+    const fields = document.querySelector('#gift-recipient-fields');
+    fields.classList.toggle('hidden', !gift);
+    fields.querySelectorAll('input, textarea').forEach(input => {
+      input.disabled = !gift;
+      input.required = gift && input.hasAttribute('data-gift-required');
+    });
+    document.querySelector('#checkout-address-heading').textContent = gift ? 'Gift delivery details' : 'Delivery address';
+    document.querySelector('#checkout-phone-label').textContent = gift ? 'Recipient phone *' : 'Contact phone *';
+    document.querySelector('#checkout-saved-address-options')?.classList.toggle('hidden', gift);
+    document.querySelector('#checkout-save-address-options').classList.toggle('hidden', gift);
+    document.querySelector('#checkout-use-location').classList.toggle('hidden', gift);
+    const cod = document.querySelector('[name="payment_method"][value="COD"]');
+    cod.disabled = gift;
+    cod.closest('label').classList.toggle('hidden', gift);
+    document.querySelector('#checkout-payment-note').textContent = gift
+      ? 'The bakery confirms payment before preparing the gift.'
+      : 'Pay on delivery or arrange an online payment with the bakery.';
+    if (gift && cod.checked) document.querySelector('[name="payment_method"][value="UPI"]').click();
+    if (gift && clearAddress) {
+      const newAddress = document.querySelector('[data-new-address-card] input');
+      if (newAddress) {
+        newAddress.checked = true;
+        newAddress.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      ['line1', 'line2', 'city', 'pincode', 'phone', 'latitude', 'longitude'].forEach(field => {
+        const input = document.querySelector(`[name="${field.startsWith('line') ? 'address_' + field : field}"]`);
+        if (input) input.value = '';
+      });
+      document.querySelector('#checkout-pincode').dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    giftToggle.disabled = document.querySelector('[name="fulfillment_type"]:checked')?.value !== 'DELIVERY';
+    document.querySelector('#checkout-gift-option').hidden = giftToggle.disabled;
+  };
+  giftToggle.addEventListener('change', () => syncGiftCheckout(true));
+  document.querySelectorAll('[name="fulfillment_type"]').forEach(input => input.addEventListener('change', () => syncGiftCheckout()));
+  document.addEventListener('DOMContentLoaded', () => syncGiftCheckout());
+  {% if checkout_recovery %}
+  (() => {
+    const recovery = {{ checkout_recovery|tojson }};
+    const form = document.getElementById('checkout-form');
+    const restore = () => {
+      for (const control of form.elements) {
+        const values = recovery.values[control.name];
+        if (!Array.isArray(values)) continue;
+        if (['checkbox', 'radio'].includes(control.type)) control.checked = values.includes(control.value);
+        else if (!['submit', 'button'].includes(control.type)) control.value = values[0];
+      }
+    };
+    const target = () => [...form.elements].find(control => control.name === recovery.field && !control.disabled);
+    restore();
+    document.addEventListener('DOMContentLoaded', () => {
+      restore();
+      syncGiftCheckout();
+      const field = target();
+      if (field) {
+        field.setAttribute('aria-invalid', 'true');
+        field.setAttribute('aria-describedby', 'checkout-recovery-error');
+      }
+    });
+    document.querySelector('[data-focus-checkout-field]').addEventListener('click', () => {
+      (target() || document.getElementById('checkout-address-card')).scrollIntoView({ block: 'center' });
+      target()?.focus({ preventScroll: true });
+    });
+    document.querySelectorAll('[data-choose-window]').forEach(button => {
+      button.addEventListener('click', () => {
+        const pickup = button.dataset.pickup === 'yes';
+        const date = form.elements[pickup ? 'pickup_date' : 'delivery_date'];
+        const slot = form.elements[pickup ? 'pickup_slot' : 'time_slot'];
+        if (pickup) form.elements.custom_pickup_time.value = '';
+        date.value = button.dataset.date;
+        date.dispatchEvent(new Event('change', { bubbles: true }));
+        slot.value = button.dataset.slot;
+        slot.removeAttribute('aria-invalid');
+        slot.focus();
+      });
+    });
+  })();
+  {% endif %}
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const pin = document.querySelector('#checkout-pincode');
+    const addressChoice = document.querySelector('[name="selected_address_id"]:checked');
+    if (!pin || pin.value || (addressChoice && addressChoice.value)) return;
+    try {
+      const savedPin = localStorage.getItem('sweetcrumbs-pincode') || '';
+      if (/^[0-9]{6}$/.test(savedPin)) pin.value = savedPin;
+    } catch (_) { /* Checkout remains usable if browser storage is disabled. */ }
+  });
+</script>
 {% endblock %}

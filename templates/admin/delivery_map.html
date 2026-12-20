@@ -1,0 +1,72 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Map — Admin{% endblock %}
+{% block content %}
+<div class="delivery-map-page">
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Delivery Map</h1>
+      <p class="section-subtitle" style="margin-bottom:0">
+        Store, delivery zones, active riders and delivery destinations for {{ branch_scope_label }}.
+      </p>
+    </div>
+    <div class="flex gap-2 flex-wrap">
+      <a href="{{ url_for('admin.delivery_tracking') }}" class="btn btn-outline">Live Tracking</a>
+      <a href="{{ url_for('admin.delivery_overview') }}" class="btn btn-ghost">Overview</a>
+    </div>
+  </div>
+</section>
+
+<div class="delivery-map-layout">
+  <div class="card delivery-map-canvas-card">
+    <div class="delivery-map-toolbar" role="toolbar" aria-label="Map controls">
+      <div class="delivery-map-controls">
+        <button type="button" class="btn btn-outline btn-sm" data-map-control="zoom-in" title="Zoom in">Zoom in</button>
+        <button type="button" class="btn btn-outline btn-sm" data-map-control="zoom-out" title="Zoom out">Zoom out</button>
+        <button type="button" class="btn btn-outline btn-sm" data-map-control="center-store">Center on store</button>
+        <button type="button" class="btn btn-outline btn-sm" data-map-control="show-all">Show all deliveries</button>
+      </div>
+      <div class="delivery-map-layers" role="group" aria-label="Map layers">
+        <label class="delivery-map-toggle"><input type="checkbox" data-map-layer="zones" checked> <span>Delivery zones</span></label>
+        <label class="delivery-map-toggle"><input type="checkbox" data-map-layer="personnel" checked> <span>Active personnel</span></label>
+        <label class="delivery-map-toggle"><input type="checkbox" data-map-layer="orders" checked> <span>Delivery orders</span></label>
+        <label class="delivery-map-toggle"><input type="checkbox" data-map-layer="routes" checked> <span>Routes</span></label>
+      </div>
+    </div>
+
+    <div class="delivery-map-body">
+      <div id="delivery-map" class="delivery-map-canvas" aria-label="Delivery map"></div>
+      <div class="delivery-map-fallback" id="delivery-map-fallback" hidden>
+        <p class="text-sm text-muted">The interactive map could not be loaded. Available data is listed in the panel.</p>
+      </div>
+    </div>
+
+    <div class="delivery-map-legend" aria-label="Map legend">
+      <span class="delivery-map-legend-item"><span class="delivery-map-dot" style="background:#8D6748"></span> Store</span>
+      <span class="delivery-map-legend-item"><span class="delivery-map-dot" style="background:#2E7D32"></span> Personnel available</span>
+      <span class="delivery-map-legend-item"><span class="delivery-map-dot" style="background:#E65100"></span> Out for delivery</span>
+      <span class="delivery-map-legend-item"><span class="delivery-map-dot" style="background:#9E9E9E"></span> Offline</span>
+      <span class="delivery-map-legend-item"><span class="delivery-map-dot" style="background:#B4705E"></span> Customer</span>
+      <span class="delivery-map-legend-item"><span class="delivery-map-line"></span> Route (dashed = live location unavailable)</span>
+      <span class="delivery-map-legend-item"><span class="delivery-map-ring"></span> Delivery zone</span>
+    </div>
+  </div>
+
+  <aside class="card delivery-map-panel" id="delivery-map-panel" aria-live="polite">
+    <div class="card-header">Details</div>
+    <div class="delivery-map-panel-body" id="delivery-map-panel-body">
+      <p class="text-sm text-muted">Select a zone, rider, order or the store on the map to see details here.</p>
+    </div>
+  </aside>
+</div>
+</div>
+
+<script type="application/json" id="delivery-map-data">{{ initial_map_data|tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="{{ url_for('static', filename='js/delivery_map.js') }}"></script>
+{% endblock %}

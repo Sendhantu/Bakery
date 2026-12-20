@@ -1,0 +1,256 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Reports — Admin{% endblock %}
+{% block content %}
+<div id="delivery-report-root"
+     class="delivery-reports-page"
+     data-delivery-report='{{ report|tojson }}'
+     data-delivery-report-range="{{ range_label }}">
+
+  <section class="admin-page-intro">
+    <div class="flex justify-between items-start gap-2 flex-wrap">
+      <div>
+        <span class="portal-auth-kicker">Delivery Management</span>
+        <h1 class="section-title">Delivery Reports</h1>
+        <p class="section-subtitle" style="margin-bottom:0">
+          {{ range_label }} · {{ branch_scope_label }}. Analytics are computed from existing delivery orders — no data is duplicated.
+        </p>
+      </div>
+      <div class="flex gap-2 flex-wrap">
+        <a href="{{ url_for('admin.delivery_overview') }}" class="btn btn-outline">Delivery Overview</a>
+        <a href="{{ url_for('admin.delivery_history', period='all') }}" class="btn btn-ghost">Delivery History</a>
+      </div>
+    </div>
+  </section>
+
+  <div class="card mb-4">
+    <div class="card-body">
+      <form method="GET" action="{{ url_for('admin.delivery_reports') }}" class="delivery-history-filters" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));">
+        <div class="form-group">
+          <label class="form-label">Date Range</label>
+          <select class="form-control" name="period" onchange="this.form.submit()">
+            {% for value, label in periods %}
+            <option value="{{ value }}" {% if filters.period == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        {% if filters.period == 'custom' %}
+        <div class="form-group">
+          <label class="form-label">Start Date</label>
+          <input class="form-control" type="date" name="start_date" value="{{ filters.start_date.isoformat() if filters.start_date else '' }}">
+        </div>
+        <div class="form-group">
+          <label class="form-label">End Date</label>
+          <input class="form-control" type="date" name="end_date" value="{{ filters.end_date.isoformat() if filters.end_date else '' }}">
+        </div>
+        {% else %}
+        <input type="hidden" name="start_date" value="{{ filters.start_date.isoformat() if filters.start_date else '' }}">
+        <input type="hidden" name="end_date" value="{{ filters.end_date.isoformat() if filters.end_date else '' }}">
+        {% endif %}
+        <div class="form-group">
+          <label class="form-label">Branch</label>
+          <select class="form-control" name="branch_id" onchange="this.form.submit()">
+            <option value="">All branches</option>
+            {% for branch in branches %}
+            <option value="{{ branch.id }}" {% if filters.branch_id == branch.id %}selected{% endif %}>{{ branch.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group" style="align-self:flex-end">
+          <button class="btn btn-primary" type="submit">Apply Filters</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="stat-grid delivery-reports-kpis">
+    {% for card in kpi_cards %}
+    <div class="stat-card {% if loop.index is odd %}green{% else %}orange{% endif %}" data-kpi-card="{{ card.key }}">
+      <div class="stat-value" data-kpi-value="{{ card.key }}">{{ card.value }}</div>
+      <div class="stat-label" data-kpi-label="{{ card.key }}">{{ card.label }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="delivery-reports-grid">
+    <div class="card delivery-report-chart-card is-clickable" data-delivery-chart="trend" role="button" tabindex="0" aria-label="Expand Deliveries by Day chart">
+      <div class="card-header delivery-report-chart-head">
+        <div>
+          <div>Deliveries by Day</div>
+          <div class="text-sm text-muted" data-delivery-report-subtitle>{{ report.granularity|title }} · {{ range_label }}</div>
+        </div>
+        <span class="delivery-report-expand-hint">Click to expand</span>
+      </div>
+      <div class="card-body">
+        <div class="delivery-report-chart-canvas-wrap">
+          <canvas id="deliveryTrendChart" aria-label="Deliveries by day chart" role="img"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="card delivery-report-chart-card is-clickable" data-delivery-chart="revenue" role="button" tabindex="0" aria-label="Expand Delivery Revenue by Day chart">
+      <div class="card-header delivery-report-chart-head">
+        <div>
+          <div>Delivery Revenue by Day</div>
+          <div class="text-sm text-muted">Fees, free deliveries and total revenue</div>
+        </div>
+        <span class="delivery-report-expand-hint">Click to expand</span>
+      </div>
+      <div class="card-body">
+        <div class="delivery-report-chart-canvas-wrap">
+          <canvas id="deliveryRevenueChart" aria-label="Delivery revenue by day chart" role="img"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mb-4">
+    <div class="card-header">Delivery Performance</div>
+    <div class="card-body">
+      <div class="delivery-performance-grid">
+        <div class="delivery-performance-item">
+          <div class="delivery-performance-label">Average Delivery Time</div>
+          <div class="delivery-performance-value">{% if report.performance.avg_time_minutes is not none %}{{ report.performance.avg_time_minutes }} min{% else %}—{% endif %}</div>
+        </div>
+        <div class="delivery-performance-item">
+          <div class="delivery-performance-label">Fastest Delivery</div>
+          <div class="delivery-performance-value">
+            {% if report.performance.fastest %}
+            {{ report.performance.fastest.minutes }} min
+            <a class="delivery-performance-link" href="{{ url_for('admin.delivery_history_detail', order_id=report.performance.fastest.order_id) }}">#{{ report.performance.fastest.order_number }}</a>
+            {% else %}—{% endif %}
+          </div>
+        </div>
+        <div class="delivery-performance-item">
+          <div class="delivery-performance-label">Longest Delivery</div>
+          <div class="delivery-performance-value">
+            {% if report.performance.longest %}
+            {{ report.performance.longest.minutes }} min
+            <a class="delivery-performance-link" href="{{ url_for('admin.delivery_history_detail', order_id=report.performance.longest.order_id) }}">#{{ report.performance.longest.order_number }}</a>
+            {% else %}—{% endif %}
+          </div>
+        </div>
+        <div class="delivery-performance-item">
+          <div class="delivery-performance-label">Average Distance</div>
+          <div class="delivery-performance-value">{% if report.performance.avg_distance_km is not none %}{{ report.performance.avg_distance_km }} km{% else %}—{% endif %}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mb-4 delivery-report-chart-card is-clickable" data-delivery-chart="peak" role="button" tabindex="0" aria-label="Expand Peak Delivery Times chart">
+    <div class="card-header delivery-report-chart-head">
+      <div>
+        <div>Peak Delivery Times</div>
+        <div class="text-sm text-muted">
+          {% if report.peak.busiest_label %}
+          Busiest window: {{ report.peak.busiest_label }} · {{ report.peak.busiest_count }} deliveries
+          {% else %}
+          Delivery volume by time of day
+          {% endif %}
+        </div>
+      </div>
+      <span class="delivery-report-expand-hint">Click to expand</span>
+    </div>
+    <div class="card-body">
+      <div class="delivery-report-chart-canvas-wrap" style="height:220px">
+        <canvas id="deliveryPeakChart" aria-label="Peak delivery times chart" role="img"></canvas>
+      </div>
+      <div class="delivery-peak-list">
+        {% for label in report.peak.labels %}
+        <div class="delivery-peak-item {% if report.peak.busiest_label == label %}is-busiest{% endif %}">
+          <span class="delivery-peak-range">{{ label }}</span>
+          <span class="delivery-peak-count">{{ report.peak.counts[loop.index0] }} deliveries</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+
+  <div class="card mb-4">
+    <div class="card-header">Delivery Personnel Performance</div>
+    <div class="table-responsive">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Delivery Person</th>
+            <th>Deliveries</th>
+            <th>Successful</th>
+            <th>Failed</th>
+            <th>Average Time</th>
+            <th>Average Distance</th>
+            <th>Revenue Generated</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for person in report.personnel %}
+          <tr>
+            <td style="font-weight:600">{{ person.name }}</td>
+            <td>{{ person.deliveries }}</td>
+            <td>{{ person.successful }}</td>
+            <td>{{ person.failed }}</td>
+            <td>{% if person.avg_time_minutes is not none %}{{ person.avg_time_minutes }} min{% else %}<span class="text-muted">—</span>{% endif %}</td>
+            <td>{% if person.avg_distance_km is not none %}{{ person.avg_distance_km }} km{% else %}<span class="text-muted">—</span>{% endif %}</td>
+            <td style="color:var(--caramel);font-weight:700">₹{{ '%.0f'|format(person.revenue) }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="7" class="text-center text-muted">No delivery personnel activity in this period.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">Delivery Zone Performance</div>
+    <div class="table-responsive">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Zone</th>
+            <th>Orders</th>
+            <th>Revenue</th>
+            <th>Average Distance</th>
+            <th>Average Delivery Time</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for zone in report.zones %}
+          <tr>
+            <td style="font-weight:600">{{ zone.label }}</td>
+            <td>{{ zone.orders }}</td>
+            <td style="color:var(--caramel);font-weight:700">₹{{ '%.0f'|format(zone.revenue) }}</td>
+            <td>{% if zone.avg_distance_km is not none %}{{ zone.avg_distance_km }} km{% else %}<span class="text-muted">—</span>{% endif %}</td>
+            <td>{% if zone.avg_time_minutes is not none %}{{ zone.avg_time_minutes }} min{% else %}<span class="text-muted">—</span>{% endif %}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" class="text-center text-muted">No zone data for this period.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="delivery-report-modal" id="delivery-report-modal" role="dialog" aria-modal="true" aria-labelledby="delivery-report-modal-title" hidden>
+  <div class="delivery-report-modal-panel">
+    <div class="delivery-report-modal-head">
+      <div>
+        <h2 id="delivery-report-modal-title">Chart</h2>
+        <p id="delivery-report-modal-range" class="text-sm text-muted" style="margin:0">{{ range_label }}</p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-delivery-report-close aria-label="Close chart">
+        <span class="icon material-symbols-outlined" aria-hidden="true">close</span>
+      </button>
+    </div>
+    <div class="delivery-report-modal-body">
+      <div class="delivery-report-modal-canvas-wrap">
+        <canvas id="delivery-report-modal-canvas" role="img"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/delivery_reports.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,160 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Delivery Issue #{{ issue.id }} — Admin{% endblock %}
+{% block content %}
+<section class="admin-page-intro">
+  <div class="flex justify-between items-start gap-2 flex-wrap">
+    <div>
+      <span class="portal-auth-kicker">Delivery Management</span>
+      <h1 class="section-title">Delivery Issue #{{ issue.id }}</h1>
+      <p class="section-subtitle" style="margin-bottom:0">Order {{ order.order_number if order else 'unknown' }} · reported {{ issue.created_at.strftime('%d %b %Y %H:%M') if issue.created_at else '-' }}</p>
+    </div>
+    <div class="flex gap-2 flex-wrap">
+      <a href="{{ url_for('admin.delivery_issues') }}" class="btn btn-outline">All Issues</a>
+      {% if order %}
+      <a href="{{ url_for('admin.delivery_history_detail', order_id=order.id) }}" class="btn btn-ghost">Delivery Timeline</a>
+      <a href="{{ url_for('admin.order_detail', order_id=order.id) }}" class="btn btn-ghost">Open Order</a>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<div class="stat-grid">
+  <div class="stat-card brown">
+    <div class="stat-value">{{ issue.type_label }}</div>
+    <div class="stat-label">Issue Type</div>
+  </div>
+  <div class="stat-card orange">
+    <div class="stat-value">{{ issue.status_label }}</div>
+    <div class="stat-label">Status</div>
+  </div>
+  <div class="stat-card green">
+    <div class="stat-value">{{ issue.resolved_at.strftime('%d %b %Y') if issue.resolved_at else 'Pending' }}</div>
+    <div class="stat-label">Resolved Date</div>
+  </div>
+  <div class="stat-card rose">
+    <div class="stat-value">{{ issue.resolved_by.name if issue.resolved_by else '—' }}</div>
+    <div class="stat-label">Resolved By</div>
+  </div>
+</div>
+
+<div class="delivery-issue-grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));">
+  <div class="card">
+    <div class="card-header">Order Details</div>
+    <div class="card-body">
+      {% if order %}
+      <p><strong>Order:</strong> {{ order.order_number }}</p>
+      <p><strong>Status:</strong> <span class="admin-status-badge" data-status="{{ (order.status or 'unknown')|lower }}">{{ order.status }}</span></p>
+      <p><strong>Placed:</strong> {{ order.placed_at.strftime('%d %b %Y %H:%M') if order.placed_at else '-' }}</p>
+      <p><strong>Fulfilment:</strong> {{ order.fulfillment_type }}</p>
+      <p><strong>Delivery Slot:</strong> {{ order.delivery_slot or '-' }}{% if order.delivery_date %} ({{ order.delivery_date.strftime('%d %b %Y') }}){% endif %}</p>
+      <p><strong>Address:</strong> {{ order.address_line1 }}{{ ', ' + order.address_line2 if order.address_line2 else '' }}, {{ order.city }} {{ order.pincode or '' }}</p>
+      <p><strong>Total:</strong> ₹{{ '%.2f'|format(order.total or 0) }} · <strong>Fee:</strong> ₹{{ '%.2f'|format(order.delivery_charge or 0) }}</p>
+      {% else %}
+      <p class="text-muted">Order no longer exists.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">Customer &amp; Delivery Person</div>
+    <div class="card-body">
+      {% if order and order.customer %}
+      <p><strong>Customer:</strong> {{ order.customer.name }}</p>
+      <p><strong>Phone:</strong> {{ order.phone or (order.customer.phone or '-') }}</p>
+      <p><strong>Email:</strong> {{ order.customer.email or '-' }}</p>
+      {% else %}
+      <p class="text-muted">Guest checkout.</p>
+      {% endif %}
+      <hr style="border:none;border-top:1px dashed var(--border);margin:0.75rem 0">
+      {% if issue.agent %}
+      <p><strong>Delivery Person:</strong> {{ issue.agent.name }}</p>
+      <p><strong>Rider Phone:</strong> {{ issue.agent.phone or '-' }}</p>
+      {% elif order and order.delivery and order.delivery.agent %}
+      <p><strong>Delivery Person:</strong> {{ order.delivery.agent.name }}</p>
+      <p><strong>Rider Phone:</strong> {{ order.delivery.agent.phone or '-' }}</p>
+      {% else %}
+      <p class="text-muted">No delivery person assigned.</p>
+      {% endif %}
+      {% if order %}
+      <p><strong>Branch:</strong> {{ order.branch.name if order.branch else '-' }}</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">Issue</div>
+    <div class="card-body">
+      <p><strong>Issue Type:</strong> {{ issue.type_label }}</p>
+      <p><strong>Created:</strong> {{ issue.created_at.strftime('%d %b %Y %H:%M') if issue.created_at else '-' }}</p>
+      <p><strong>Description:</strong> {{ issue.description or '—' }}</p>
+      <p><strong>Resolution:</strong> {{ issue.resolution or '—' }}</p>
+      <p><strong>Notes:</strong> {{ issue.notes or '—' }}</p>
+      <p><strong>Resolved By:</strong> {{ issue.resolved_by.name if issue.resolved_by else '—' }}{% if issue.resolved_at %} on {{ issue.resolved_at.strftime('%d %b %Y %H:%M') }}{% endif %}</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">Actions Taken</div>
+    <div class="card-body">
+      {% if actions %}
+      <div class="audit-timeline">
+        {% for entry in actions %}
+        <div>
+          <time>{{ entry.created_at.strftime('%d %b %Y %H:%M') if entry.created_at else '-' }}{% if entry.actor %} · {{ entry.actor.name }}{% endif %}</time>
+          <strong>{{ entry.action.replace('_', ' ')|title }}</strong>
+          {% if entry.change_summary %}<p>{{ entry.change_summary }}</p>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="text-muted">No actions recorded yet.</p>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card mt-4">
+  <div class="card-header">Update Issue</div>
+  <div class="card-body">
+    <form method="POST" action="{{ url_for('admin.delivery_issue_update', issue_id=issue.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Status</label>
+          <select class="form-control" name="status">
+            {% for value, label in status_choices %}
+            <option value="{{ value }}" {% if issue.status == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Issue Type</label>
+          <select class="form-control" name="issue_type">
+            {% for value, label in type_choices %}
+            <option value="{{ value }}" {% if issue.issue_type == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Resolution</label>
+        <textarea class="form-control" name="resolution" rows="3" placeholder="How was this issue resolved?">{{ issue.resolution or '' }}</textarea>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Notes</label>
+        <textarea class="form-control" name="notes" rows="3" placeholder="Internal notes / actions taken">{{ issue.notes or '' }}</textarea>
+      </div>
+      <button class="btn btn-primary" type="submit">Save Changes</button>
+    </form>
+  </div>
+</div>
+
+{% if order and timeline.stages %}
+<div class="card mt-4">
+  <div class="card-header">Delivery Timeline</div>
+  <div class="card-body">
+    {% include 'admin/_delivery_timeline.html' %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,6 +1,7 @@
 import hmac
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -12,8 +13,10 @@ from models import (
     DiningTable,
     KitchenAlert,
     NotificationDeliveryLog,
+    Order,
     SecurityEvent,
     TableMenuScan,
+    User,
     WebhookEventLog,
     db,
 )
@@ -188,3 +191,61 @@ def test_regenerating_table_qr_invalidates_old_token(client, app):
 
     assert client.get(f"/menu/{old_token}").status_code == 404
     assert client.get(f"/menu/{new_token}").status_code == 200
+
+
+def test_analytics_custom_date_range_and_branch_scope(admin_client, admin_app):
+    assert sign_in(admin_client).status_code == 302
+    with admin_app.app_context():
+        customer = User.query.filter_by(email="customer@test.com").one()
+        first_branch = create_branch("Analytics Date Branch A")
+        second_branch = create_branch("Analytics Date Branch B")
+        for branch, day, amount in (
+            (first_branch, 5, Decimal("125")),
+            (second_branch, 5, Decimal("250")),
+            (first_branch, 6, Decimal("400")),
+        ):
+            db.session.add(
+                Order(
+                    order_number=Order.generate_order_number(),
+                    user_id=customer.id,
+                    branch_id=branch.id,
+                    status="DELIVERED",
+                    payment_status="PAID",
+                    subtotal=amount,
+                    total=amount,
+                    placed_at=datetime(2026, 10, day, 12),
+                )
+            )
+        db.session.commit()
+        first_branch_id = first_branch.id
+
+    all_branches = admin_client.get(
+        "/admin/api/analytics/revenue?from=2026-10-05&to=2026-10-05"
+    )
+    assert all_branches.status_code == 200
+    assert all_branches.get_json()["revenue"] == 375.0
+    assert [point["label"] for point in all_branches.get_json()["revenue_trend"]] == [
+        "2026-10-05"
+    ]
+
+    branch_response = admin_client.post(
+        "/admin/branch-context", data={"branch_id": str(first_branch_id)}
+    )
+    assert branch_response.status_code == 200
+    branch_range = admin_client.get(
+        "/admin/api/analytics/revenue?from=2026-10-05&to=2026-10-05"
+    )
+    assert branch_range.status_code == 200
+    assert branch_range.get_json()["revenue"] == 125.0
+
+    single_date_page = admin_client.get(
+        "/admin/analytics?from=2026-10-05&to=2026-10-05"
+    )
+    assert single_date_page.status_code == 200
+    assert b'value="2026-10-05"' in single_date_page.data
+    assert b"analytics-custom-popover" in single_date_page.data
+
+    invalid_range = admin_client.get(
+        "/admin/api/analytics/revenue?from=2026-10-06&to=2026-10-05"
+    )
+    assert invalid_range.status_code == 400

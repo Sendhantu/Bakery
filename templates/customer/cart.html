@@ -1,15 +1,22 @@
 {% extends 'base.html' %}
 {% block title %}Cart — {{ bakery_name }}{% endblock %}
 {% block content %}
-<div class="page-wrap">
+<div class="page-wrap{% if items %} has-mobile-order-bar{% endif %}">
 <div class="container">
-  <h1 class="section-title mb-4">🛒 Your Cart</h1>
+  <h1 class="section-title mb-3">🛒 Your Cart</h1>
 
+  {% if session.get('cart_offer') %}
+  <form method="post" action="{{ url_for('customer.cart_preferences') }}" class="mb-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <strong>{{ session.cart_offer }}</strong> <span id="cart-offer-message" role="status">{{ estimate.offer.message }}</span>
+    <button class="btn btn-ghost btn-sm" name="offer" value="">Remove offer</button>
+  </form>
+  {% endif %}
   {% if items %}
   <div class="page-grid page-grid-sidebar">
     <!-- Cart Items -->
-    <div style="display:flex;flex-direction:column;gap:1rem">
-    <div class="card">
+    <div class="cart-column">
+    <div class="card cart-items-card">
       <div class="card-header" id="cart-header-count">{{ total_quantity }} item{{ 's' if total_quantity != 1 else '' }} across {{ items|length }} product{{ 's' if items|length != 1 else '' }}</div>
       {% for item in items %}
       {% set price = item.price %}
@@ -18,14 +25,50 @@
              alt="{{ item.product.name }}" class="cart-item-img" loading="lazy" decoding="async"
              style="--product-image-fit: {{ item.product.image_object_fit }}; --product-image-position: {{ item.product.image_object_position }};"
              onerror="this.onerror=null;this.src='{{ item.product.fallback_image_src }}'">
-        <div style="flex:1">
-          <h4 style="font-family:var(--font-display);font-size:1rem;margin-bottom:0.2rem">{{ item.product.name }}</h4>
-          {% if item.variant %}<p class="text-sm text-muted">{{ item.variant.name }}</p>{% endif %}
+        <div style="flex:1" class="cart-item-info">
+          <h4 style="font-family:var(--font-display);font-size:1rem;margin-bottom:0.2rem">{{ 'Custom Cake' if item.custom_design else item.product.name }}</h4>
+          {% if item.custom_design %}
+          <p class="text-sm text-muted" style="margin-bottom:0.2rem">{{ item.display_name }}</p>
+          {% elif item.variant %}<p class="text-sm text-muted">{{ item.variant.name }}</p>{% endif %}
           <p class="text-sm text-muted" data-cart-line-quantity>Quantity selected: {{ item.quantity }}</p>
-          <p style="font-size:1rem;font-weight:600;color:var(--caramel)">₹{{ price|int }} each</p>
+          <p style="font-size:1rem;font-weight:600;color:var(--caramel)">₹{{ '%.2f'|format(price) }} each</p>
+          {% if item.box_components %}
+          <ul class="text-sm">
+            {% for component in item.box_components %}
+            <li>{{ component.quantity }} × {{ component.label }}</li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+          {% if item.cake_messages is not none %}
+          <form class="mt-2" method="post" action="{{ url_for('customer.save_cart_cake_messages') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="{{ 'variant_id' if item.is_guest else 'cart_id' }}" value="{{ item.variant_id if item.is_guest else item.cart_id }}">
+            <div class="cake-message-list" data-cake-message-fields>
+              {% for message in item.cake_messages %}
+              <label class="cake-message-field">
+                <span class="form-label"><span data-cake-message-label>Cake {{ loop.index }} message</span>{% if item.variant %}<small>{{ item.variant.name }}</small>{% endif %}</span>
+                <input class="form-control" name="cake_message" value="{{ message }}" maxlength="{{ message_max_length }}" placeholder="Add a message">
+              </label>
+              {% endfor %}
+            </div>
+            <button class="btn btn-outline btn-sm" type="submit">Save cake messages</button>
+          </form>
+          {% endif %}
+          {% if item.cart_id %}
+          <details class="mt-2">
+            <summary class="text-sm">Unavailable item preference{% if item.unavailable_choice %} · {{ item.unavailable_choice.label }}{% if item.unavailable_choice.name %} · {{ item.unavailable_choice.name }}{% endif %}{% endif %}</summary>
+            <form class="mt-2" method="post" action="{{ url_for('customer.save_cart_unavailable_choice', cart_id=item.cart_id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              {% set alternatives = alternative_options %}
+              {% include 'shared/_unavailable_options.html' %}
+              <button class="btn btn-outline btn-sm" type="submit">Save preference</button>
+            </form>
+          </details>
+          {% endif %}
         </div>
-        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:0.75rem">
-          <form method="POST" action="{{ url_for('customer.update_cart') }}" style="display:flex;align-items:center;gap:0.5rem" data-cart-quantity-form>
+        <div class="cart-item-actions">
+          {% if not item.box_components %}
+          <form method="POST" action="{{ url_for('customer.update_cart') }}" class="cart-item-qty-form" data-cart-quantity-form>
             {% if item.is_guest %}
             <input type="hidden" name="product_id" value="{{ item.product_id }}">
             <input type="hidden" name="variant_id" value="{{ item.variant_id }}">
@@ -37,17 +80,15 @@
               <input type="number" class="qty-input" name="quantity" value="{{ item.quantity }}" min="1" max="{{ item.max_qty }}" readonly>
               <button type="button" class="qty-btn qty-plus">+</button>
             </div>
-            <button type="submit" class="btn btn-ghost btn-sm">Update</button>
           </form>
-          <div class="flex items-center gap-2">
-            <span style="font-weight:600;color:var(--brown)" data-cart-line-total>₹{{ (price * item.quantity)|int }}</span>
-            <a href="{{ item.remove_url }}" class="btn btn-ghost btn-sm" style="color:var(--dusty-rose)" title="Remove">✕</a>
-          </div>
+          {% endif %}
+          <span class="cart-item-price" data-cart-line-total>₹{{ '%.2f'|format(item.line_total) }}</span>
+          <a href="{{ item.remove_url }}" class="btn btn-ghost btn-sm cart-item-remove" style="color:var(--dusty-rose)" title="Remove">✕</a>
         </div>
       </div>
       {% endfor %}
     </div>
-    <div class="detail-card">
+    <div class="detail-card cart-planning-card">
         <h3>Order Planning</h3>
         <div class="detail-list">
           <span>Total quantity in bag: <strong style="color:var(--brown)" id="cart-planning-quantity">{{ total_quantity }}</strong></span>
@@ -55,31 +96,41 @@
           <span>Login is required only at checkout. Your current cart will stay saved after sign in.</span>
           {% endif %}
           <span>Delivery address and preferred slot will be collected at checkout.</span>
-          <span>Need a custom cake message or pickup note? Add it in the special instructions at checkout.</span>
+
         </div>
     </div>
     </div>
 
     <!-- Summary -->
-    <div style="display:flex;flex-direction:column;gap:1rem">
-      <div class="card">
+    <div class="cart-column cart-column--summary">
+      <div class="card cart-summary-card">
         <div class="card-header">Order Summary</div>
         <div class="card-body">
+          {% if estimate.method != 'DINE_IN' %}
+          <form class="mb-3" method="post" action="{{ url_for('customer.cart_preferences') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <fieldset><legend>How would you like your order?</legend>
+              {% for method, label in [('DELIVERY', 'Delivery'), ('PICKUP', 'Store pickup')] %}
+              <button name="method" value="{{ method }}" {% if method == 'PICKUP' and not estimate.pickup_enabled %}disabled{% endif %} aria-pressed="{{ 'true' if method == estimate.method else 'false' }}" class="btn btn-sm {{ 'btn-primary' if method == estimate.method else 'btn-outline' }}">{{ label }}</button>
+              {% endfor %}
+            </fieldset>
+          </form>{% endif %}
           <div class="flex justify-between mb-2"><span class="text-muted">Products</span><span class="fw-600" id="cart-summary-products">{{ items|length }}</span></div>
           <div class="flex justify-between mb-2"><span class="text-muted">Total quantity</span><span class="fw-600" id="cart-summary-quantity">{{ total_quantity }}</span></div>
-          <div class="flex justify-between mb-2"><span class="text-muted">Subtotal</span><span class="fw-600" id="cart-summary-subtotal">₹{{ subtotal|int }}</span></div>
-          <div class="flex justify-between mb-2"><span class="text-muted">Delivery</span><span class="fw-600" id="cart-summary-delivery">{% if delivery_charge == 0 %}<span style="color:var(--sage)">FREE</span>{% else %}₹{{ delivery_fee|int }}{% endif %}</span></div>
+          <div class="flex justify-between mb-2"><span class="text-muted">Subtotal</span><span class="fw-600" id="cart-summary-subtotal">₹{{ '%.2f'|format(subtotal) }}</span></div>
+          <div class="flex justify-between mb-2"><span class="text-muted">Delivery</span><span class="fw-600" id="cart-summary-delivery">{% if estimate.charge == 0 %}<span style="color:var(--sage)">FREE</span>{% else %}₹{{ '%.2f'|format(estimate.charge) }}{% endif %}</span></div>
+          <div id="cart-summary-offer-row" class="flex justify-between mb-2{% if not estimate.saving %} hidden{% endif %}"><span class="text-muted">Coupon</span><span id="cart-summary-offer">−₹{{ '%.2f'|format(estimate.saving) }}</span></div>
           <div class="divider"></div>
-          <div class="flex justify-between mb-3"><span style="font-weight:600">Total</span><span style="font-family:var(--font-display);font-size:1.3rem;font-weight:700;color:var(--caramel)" id="cart-summary-total">₹{{ (subtotal + delivery_charge)|int }}</span></div>
+          <div class="flex justify-between mb-3"><span style="font-weight:600">Total</span><span style="font-family:var(--font-display);font-size:1.3rem;font-weight:700;color:var(--caramel)" id="cart-summary-total">₹{{ '%.2f'|format(estimate.total) }}</span></div>
           {% set free_delivery_banner_id = 'cart-free-delivery-note' %}
-          {% include 'customer/_free_delivery_banner.html' %}
-          <a href="{{ url_for('customer.checkout') if current_user.is_authenticated else url_for('auth.login', next=url_for('customer.checkout')) }}" class="btn btn-primary btn-block btn-lg">
+          {% if estimate.method == 'DELIVERY' %}{% include 'customer/_free_delivery_banner.html' %}{% endif %}
+          <a href="{{ url_for('customer.checkout') if current_user.is_authenticated else url_for('auth.login', next=url_for('customer.checkout')) }}" class="btn btn-primary btn-block btn-lg order-desktop-action">
             {{ 'Proceed to Checkout →' if current_user.is_authenticated else 'Login to Checkout →' }}
           </a>
           <a href="{{ url_for('customer.products') }}" class="btn btn-ghost btn-block mt-2">Continue Shopping</a>
         </div>
       </div>
-      <div class="detail-card">
+      <div class="detail-card cart-bakery-card">
         <h3>Bakery Address</h3>
         <div class="detail-list">
           <span>{{ store_details.name }}</span>
@@ -87,11 +138,23 @@
           <span>{{ store_details.city }} - {{ store_details.pincode }}</span>
           <span>{{ store_details.phone }}</span>
           <span>{{ store_details.hours }}</span>
-          <span>If you prefer self-pickup, mention it in the order instructions at checkout.</span>
+
         </div>
       </div>
     </div>
   </div>
+  {% set total_label = 'Estimated total' %}
+  {% set total_source = 'cart-summary-total' %}
+  {% set total_display = '₹%.2f'|format(estimate.total) %}
+  {% set breakdown = [
+    ('Subtotal', 'cart-summary-subtotal', '₹%.2f'|format(subtotal), ''),
+    ('Delivery', 'cart-summary-delivery', '₹%.2f'|format(estimate.charge), ''),
+    ('Coupon', 'cart-summary-offer', '−₹%.2f'|format(estimate.saving), 'cart-summary-offer-row'),
+    ('GST', '', 'Calculated at checkout', ''),
+  ] %}
+  {% set action_url = url_for('customer.checkout') if current_user.is_authenticated else url_for('auth.login', next=url_for('customer.checkout')) %}
+  {% set action_label = 'Checkout' if current_user.is_authenticated else 'Sign in to checkout' %}
+  {% include 'customer/_mobile_order_bar.html' %}
   {% else %}
   <div class="empty-state">
     <div class="empty-icon">🛒</div>

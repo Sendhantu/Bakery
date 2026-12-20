@@ -1,0 +1,22 @@
+{% extends 'admin/base_admin.html' %}
+{% block title %}Buyer order preview{% endblock %}
+{% block content %}
+<h1 class="section-title mb-2">Buyer preview · #{{ order.order_number }}</h1>
+<p>{{ order.status_label }} · {{ order.delivery_date or '' }} · {{ order.delivery_slot or '' }}</p>
+{% if order.status_note %}<p>{{ order.status_note }}</p>{% endif %}
+{% if order.fulfillment_type == 'PICKUP' %}
+<p>{{ order.branch.name if order.branch else store_details.name }}</p>
+{% elif order.bulk_destinations %}
+{% include 'shared/_bulk_destinations.html' %}
+{% else %}
+<p>{{ order.address_line1 or '' }} {{ order.city or '' }} {{ order.pincode or '' }}</p>
+{% endif %}
+{% for item in items %}
+<article class="card card-body mt-2">
+  <h2>{{ item.quantity }} × {{ item.product_name }}</h2>
+  <p>{{ item.variant_name or '' }}</p>
+  {% include 'shared/_personalized_order_item.html' %}
+</article>
+{% endfor %}
+<a href="{{ url_for('admin.order_detail', order_id=order.id) }}" class="btn btn-outline mt-2">Back to order</a>
+{% endblock %}
